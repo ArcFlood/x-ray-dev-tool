@@ -71,7 +71,7 @@ Run your dev server and press **Alt+X**. **Alt+1** to **Alt+4** toggle each laye
 - **Start run** signs in as each permission level, least access first, and shows one card per level per page. Each row says what that level should see; pass or fail it, and the run moves on by itself.
 - **Not found on page**: the row should show but X-ray can't see it here. It may be inside a menu, or missing.
 - **Redirected to …**: the app sent this level away from the card's page; mark each row from what that level gets instead.
-- **Perms / Checklist / Unmarked** outline elements on the page; **Network** lists the page's API calls, with failures counted on the button.
+- **Unmarked** outlines what the checklist is missing here (elements with no marker, and markers with no checklist item), with the count on the button; after setup it should be zero. **Perms / Checklist** outline elements on the page; **Network** lists the page's API calls, with failures counted on the button.
 - **Menu**: sign in as anyone by hand, and change keyboard shortcuts. Click a key, then press the new one (Esc cancels). Alt is Option on a Mac.
 - **Copy as text** and **File bug** (when the adapter has `fileBug`) appear when a run is done.
 
