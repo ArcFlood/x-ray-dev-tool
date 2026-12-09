@@ -1,4 +1,4 @@
-// Dev-server only: GET /__xray/state and POST /__xray/results. Nothing runs at build time.
+// Dev-server only: GET /__xray/state, POST /__xray/results, DELETE /__xray/results (a new run). Nothing runs at build time.
 import fs from 'node:fs';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
@@ -69,6 +69,16 @@ export const handler = (root) => (req, res) => {
   }
 
   if (req.method === 'GET' && req.url === '/state') return send(200, { items, errors, results, stale });
+  if (req.method === 'DELETE' && req.url === '/results') {
+    // A new run starts from nothing.
+    try {
+      writeAtomic(file('results.json'), '{}\n');
+      writeAtomic(file('stale.json'), '[]\n');
+    } catch (e) {
+      return send(500, { error: `cannot clear results: ${e.message}` });
+    }
+    return send(200, {});
+  }
   if (req.method !== 'POST' || req.url !== '/results') return send(404, { error: 'not found' });
 
   const chunks = [];

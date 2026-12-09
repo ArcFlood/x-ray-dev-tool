@@ -2,7 +2,7 @@
 
 A dev-only overlay for web apps with roles and permissions. On the running app it shows:
 
-- **gates**: which permission or role each marked element needs, and which roles that opens for
+- **perms**: which permission or role each marked element needs, and which roles that opens for
 - **checklist**: pass / fail / unchecked per element for the person you are signed in as, and a red flag when an element shows for someone who should not see it
 - **unmarked**: buttons, links and inputs that have no marker yet (the ones nobody has checked)
 - **network**: every API call the current page made, with its status
@@ -36,11 +36,13 @@ Run your dev server and press **Alt+X**. **Alt+1** to **Alt+4** toggle each laye
 2. Write `xray/adapter.js`:
 
    ```js
-   export const roles = ['leadership', 'manager', 'crew', 'client'];
+   export const roles = ['leadership', 'manager', 'crew', 'client']; // most access first; a run starts from the last
    export const roleDefaults = { leadership: ['accounting', 'coordinate_events'], manager: ['coordinate_events'], crew: [], client: [] };
    export const listPeople = () => fetch('/api/dev/people').then((r) => r.json()); // [{ id, name, role }]
    export const signInAs = (id) => fetch('/api/dev/login', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ person_id: Number(id) }) });
    export const currentUser = () => fetch('/api/me').then((r) => r.json()); // { id, name, role, perms }
+   // Optional: a run's "File bug" button sends its text report here. Return a short suffix like " as bug #12", or throw.
+   export const fileBug = (text) => fetch('/api/bugs', { method: 'POST', body: text });
    ```
 
 3. `vite.config`: `plugins: [react(), xrayPlugin()]`, with `import { xrayPlugin } from './xray/runtime/vite-plugin.js'`.
@@ -55,6 +57,15 @@ Run your dev server and press **Alt+X**. **Alt+1** to **Alt+4** toggle each laye
    ```
 
 7. CI, after the build: `node xray/runtime/check-build.js dist` fails if any X-ray string reached the build.
+
+## Using it
+
+- **Start run** signs in as each permission level, least access first, and shows one card per level per page. Each row says what that level should see; pass or fail it, and the run moves on by itself.
+- **Not found on page**: the row should show but X-ray can't see it here. It may be inside a menu, or missing.
+- **Redirected to …**: the app sent this level away from the card's page; mark each row from what that level gets instead.
+- **Perms / Checklist / Unmarked** outline elements on the page; **Network** lists the page's API calls, with failures counted on the button.
+- **Menu**: sign in as anyone by hand, and change keyboard shortcuts. Click a key, then press the new one (Esc cancels). Alt is Option on a Mac.
+- **Copy as text** and **File bug** (when the adapter has `fileBug`) appear when a run is done.
 
 ## Safety
 

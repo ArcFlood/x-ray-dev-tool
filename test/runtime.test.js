@@ -100,6 +100,11 @@ test('dev endpoint: state, write, guards', async () => {
   assert.equal(onDisk['requests.approve']['7'].note, 'shows for crew');
   assert.deepEqual(fs.readdirSync(root).filter((f) => f.endsWith('.tmp')), [], 'temp file renamed away');
 
+  const cleared = await call(root, { method: 'DELETE', url: '/results' });
+  assert.equal(cleared.status, 200);
+  assert.deepEqual(JSON.parse(fs.readFileSync(path.join(root, 'results.json'), 'utf8')), {});
+  assert.equal((await call(root, { method: 'DELETE', url: '/results', headers: { origin: 'https://evil.example' } })).status, 403);
+
   assert.equal((await call(root, { method: 'POST', url: '/results', body: '{bad' })).status, 400);
   assert.equal((await call(root, { method: 'POST', url: '/results', body: JSON.stringify({ id: 'nope.x', person: 1, role: 'crew', status: 'pass' }) })).status, 400);
   assert.equal((await call(root, { remote: '10.6.1.40' })).status, 403);
