@@ -1,0 +1,43 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 280 90" width="560" height="180" role="img" aria-label="X-ray">
+  <!-- The panel title as an image: rainbow letters with a small nudge; every 3.5s an x-ray line crosses
+       and shows the letters' outlines ("bones"). SMIL, so it animates inside GitHub's <img>. -->
+  <defs>
+    <clipPath id="band">
+      <rect y="0" width="44" height="90">
+        <animate attributeName="x" dur="3.5s" repeatCount="indefinite" calcMode="discrete"
+          keyTimes="0;0.06;0.08;0.1;0.12;0.14;0.16;0.18;0.2;0.22;0.24;0.26;0.28;0.3;0.32;0.34;0.37;0.43"
+          values="-30;-14;0;14;28;42;56;70;84;98;112;126;140;154;168;182;204;300"/>
+      </rect>
+    </clipPath>
+  </defs>
+  <rect width="280" height="90" fill="#001"/>
+  <g fill="#f22" stroke="#f22" stroke-width="0">
+    <rect x="0" y="86" width="35" height="4"/><rect x="35" y="86" width="35" height="4" fill="#f80"/>
+    <rect x="70" y="86" width="35" height="4" fill="#fe0"/><rect x="105" y="86" width="35" height="4" fill="#8f0"/>
+    <rect x="140" y="86" width="35" height="4" fill="#0f8"/><rect x="175" y="86" width="35" height="4" fill="#0ef"/>
+    <rect x="210" y="86" width="35" height="4" fill="#08f"/><rect x="245" y="86" width="35" height="4" fill="#c4f"/>
+  </g>
+  <g font-family="Menlo, Consolas, 'DejaVu Sans Mono', monospace" font-size="52" font-weight="900" text-anchor="middle">
+    <g id="letters">
+      <text x="48" y="62">X<animate attributeName="fill" dur="1.6s" begin="0s" repeatCount="indefinite" calcMode="discrete" values="#f22;#f80;#fe0;#8f0;#0f8;#0ef;#08f;#c4f"/><animateTransform attributeName="transform" type="translate" dur="1.6s" begin="0s" repeatCount="indefinite" calcMode="discrete" keyTimes="0;0.12;0.25" values="0 0;0 -3;0 0"/></text>
+      <text x="94" y="62">-<animate attributeName="fill" dur="1.6s" begin="-0.2s" repeatCount="indefinite" calcMode="discrete" values="#f22;#f80;#fe0;#8f0;#0f8;#0ef;#08f;#c4f"/><animateTransform attributeName="transform" type="translate" dur="1.6s" begin="-0.2s" repeatCount="indefinite" calcMode="discrete" keyTimes="0;0.12;0.25" values="0 0;0 -3;0 0"/></text>
+      <text x="140" y="62">R<animate attributeName="fill" dur="1.6s" begin="-0.4s" repeatCount="indefinite" calcMode="discrete" values="#f22;#f80;#fe0;#8f0;#0f8;#0ef;#08f;#c4f"/><animateTransform attributeName="transform" type="translate" dur="1.6s" begin="-0.4s" repeatCount="indefinite" calcMode="discrete" keyTimes="0;0.12;0.25" values="0 0;0 -3;0 0"/></text>
+      <text x="186" y="62">A<animate attributeName="fill" dur="1.6s" begin="-0.6s" repeatCount="indefinite" calcMode="discrete" values="#f22;#f80;#fe0;#8f0;#0f8;#0ef;#08f;#c4f"/><animateTransform attributeName="transform" type="translate" dur="1.6s" begin="-0.6s" repeatCount="indefinite" calcMode="discrete" keyTimes="0;0.12;0.25" values="0 0;0 -3;0 0"/></text>
+      <text x="232" y="62">Y<animate attributeName="fill" dur="1.6s" begin="-0.8s" repeatCount="indefinite" calcMode="discrete" values="#f22;#f80;#fe0;#8f0;#0f8;#0ef;#08f;#c4f"/><animateTransform attributeName="transform" type="translate" dur="1.6s" begin="-0.8s" repeatCount="indefinite" calcMode="discrete" keyTimes="0;0.12;0.25" values="0 0;0 -3;0 0"/></text>
+    </g>
+    <!-- Bones: under the line, dark scanlines and cyan outlines of the same letters. -->
+    <g clip-path="url(#band)">
+      <rect x="20" y="14" width="240" height="62" fill="#001"/>
+      <g fill="#0ef3" stroke="#0ef" stroke-width="1.2">
+        <text x="48" y="62">X</text><text x="94" y="62">-</text><text x="140" y="62">R</text><text x="186" y="62">A</text><text x="232" y="62">Y</text>
+      </g>
+    </g>
+  </g>
+  <rect y="12" width="5" height="66" fill="#eef" stroke="#0ef" stroke-width="1.5">
+    <animate attributeName="x" dur="3.5s" repeatCount="indefinite" calcMode="discrete"
+      keyTimes="0;0.06;0.08;0.1;0.12;0.14;0.16;0.18;0.2;0.22;0.24;0.26;0.28;0.3;0.32;0.34;0.37;0.43"
+      values="16;30;44;58;72;86;100;114;128;142;156;170;184;198;212;226;248;248"/>
+    <animate attributeName="opacity" dur="3.5s" repeatCount="indefinite" calcMode="discrete"
+      keyTimes="0;0.06;0.37;0.43" values="0;1;1;0"/>
+  </rect>
+</svg>

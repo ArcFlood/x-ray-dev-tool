@@ -1,51 +1,121 @@
 // X-ray overlay. Load only in dev: if (import.meta.env.DEV) import('./xray/runtime/index.js').then((m) => m.mount(adapter)).
 import { expectVisible, rolesFor } from './gate.js';
 import { routeMatches } from './checklist.js';
+import { ACTIONS, comboOf, keyLabel, bindings, actionFor } from './keys.js';
+import { buildLevels, buildCards, expectText, routeHref, cleanText, reportText } from './run.js';
 
-const LAYERS = ['gates', 'checklist', 'unmarked', 'network'];
+const LAYERS = ['perms', 'checklist', 'unmarked']; // outlines on the page; network is a page of the panel
 const INTERACTIVE = 'button, a[href], input:not([type=hidden]), select, textarea, [role=button]';
-const COLOR = { pass: '#15803d', fail: '#dc2626', unchecked: '#6b7280', stale: '#b45309', unmarked: '#ea580c' };
+// 12-bit pixel palette: every color is #rgb (4 bits a channel), hard edges, no blur.
+const COLOR = { pass: '#0f8', fail: '#f24', unchecked: '#99b', stale: '#fb0', unmarked: '#c6f' };
+const RAINBOW = ['#f22', '#f80', '#fe0', '#8f0', '#0f8', '#0ef', '#08f', '#c4f'];
+const R = RAINBOW.map((c, i) => `${c} 0 ${((i + 1) * 100) / RAINBOW.length}%`).join(', '); // hard-stop stripes
 const STORE = 'xray-layers';
+const RUN_STORE = 'xray-run';
+const SCAN_MS = 800;
+const OPEN_ROWS = 1;
 
 const STYLE = `
 :host { all: initial; }
+@keyframes blink { 50% { opacity: .35; } }
 .boxes { position: fixed; inset: 0; pointer-events: none; z-index: 2147483646; }
-.box { position: fixed; box-sizing: border-box; border: 2px solid; border-radius: 2px; }
+.box { position: absolute; box-sizing: border-box; border: 3px solid; box-shadow: 3px 3px 0 #001; }
 .box.dashed { border-style: dashed; }
-.box.low span { bottom: auto; top: 100%; border-radius: 0 0 2px 2px; }
-.box span { position: absolute; left: -2px; bottom: 100%; max-width: 320px; padding: 1px 4px; font: 11px/1.4 system-ui, sans-serif;
-  color: #fff; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; border-radius: 2px 2px 0 0; }
+.box.focus { outline: 3px solid #fff; outline-offset: 3px; animation: blink .5s steps(1) 6; }
+.run-row { font-weight: 900; color: #fff; }
+summary { cursor: pointer; }
+kbd { color: #0ef; white-space: nowrap; }
+td { padding: 0 6px 2px 0; vertical-align: top; }
+.badge { display: inline-block; padding: 0 4px; margin-right: 4px; color: #001; font-weight: 900; }
+.run-roles label { display: inline-block; margin: 2px 8px 2px 0; }
+.box.low span { bottom: auto; top: 100%; }
+.box span { position: absolute; left: -3px; bottom: 100%; max-width: 320px; padding: 1px 5px;
+  font: 700 11px/1.5 ui-monospace, Menlo, monospace; text-transform: uppercase; letter-spacing: .06em; color: #001;
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis; box-shadow: 2px 2px 0 #001; }
 .panel { position: fixed; right: 12px; bottom: 12px; width: 360px; max-height: 70vh; overflow: auto; z-index: 2147483647;
-  font: 12px/1.4 system-ui, sans-serif; color: #111; background: #fff; border: 1px solid #999; border-radius: 6px;
-  box-shadow: 0 4px 16px rgba(0,0,0,.25); }
+  font: 12px/1.5 ui-monospace, Menlo, monospace; color: #eef; color-scheme: dark;
+  background: repeating-linear-gradient(0deg, #0000 0 2px, #0004 2px 3px), #113;
+  border: 4px solid; border-image: linear-gradient(90deg, ${R}) 1;
+  box-shadow: 6px 6px 0 #001; scrollbar-color: #c4f #113; }
 .panel.closed { width: auto; overflow: visible; }
-.panel > * { padding: 6px 10px; border-top: 1px solid #ddd; margin: 0; }
-.panel > :first-child { border-top: 0; display: flex; gap: 8px; align-items: center; }
-h2 { font-size: 12px; margin: 0 0 4px; }
+.panel > * { padding: 7px 12px; border-top: 2px solid #226; margin: 0; }
+.panel > :first-child { border-top: 0; display: flex; gap: 8px; align-items: center;
+  background: #001 linear-gradient(90deg, ${R}) bottom / 64px 3px repeat-x; }
+/* Title: rainbow letters. Every 3.5s an x-ray line crosses the word and shows its outlines ("bones");
+   during the loading scan it crosses in step with the page line instead. */
+@keyframes rainbow { ${RAINBOW.map((c, i) => `${(i * 100) / RAINBOW.length}% { color: ${c} }`).join(' ')} }
+@keyframes nudge { 0%, 75%, 100% { transform: translateY(0) } 12% { transform: translateY(-.06em) } }
+@keyframes xbar { 0% { left: 0; opacity: 0; transform: scaleY(0) } 6% { left: 0; opacity: 1; transform: scaleY(1) }
+  37% { left: calc(100% - .22em); opacity: 1; transform: scaleY(1) } 43%, 100% { left: calc(100% - .22em); opacity: 0; transform: scaleY(0) } }
+@keyframes xband { 0% { clip-path: inset(-20% 100% -20% 0) } 6% { clip-path: inset(-20% 88% -20% -12%) }
+  37% { clip-path: inset(-20% -8% -20% 84%) } 43%, 100% { clip-path: inset(-20% 4% -20% 96%) } }
+@keyframes xbar1 { 0% { left: 0; opacity: 0; transform: scaleY(0) } 10% { left: 0; opacity: 1; transform: scaleY(1) }
+  90% { left: calc(100% - .22em); opacity: 1; transform: scaleY(1) } 100% { left: calc(100% - .22em); opacity: 0; transform: scaleY(0) } }
+@keyframes xband1 { 0% { clip-path: inset(-20% 100% -20% 0) } 10% { clip-path: inset(-20% 88% -20% -12%) }
+  90% { clip-path: inset(-20% -8% -20% 84%) } 100% { clip-path: inset(-20% 4% -20% 96%) } }
+.title { position: relative; display: inline-flex; font: 900 16px/1.2 ui-monospace, Menlo, monospace; letter-spacing: .12em; }
+.title i { font-style: normal; display: inline-block; animation: rainbow 1.6s steps(1) infinite, nudge 1.6s steps(1) infinite; text-shadow: 2px 2px 0 #000; }
+.title::before { content: ""; position: absolute; top: -.18em; bottom: -.18em; width: .1em; background: #eef; z-index: 1;
+  box-shadow: 0 0 0 1px #0ef; animation: xbar 3.5s steps(20) infinite; animation-delay: var(--t, 0s); }
+.title::after { content: attr(data-text); position: absolute; inset: -.1em 0; padding-top: .1em; letter-spacing: inherit; pointer-events: none;
+  background: #001 repeating-linear-gradient(0deg, #0000 0 2px, #0ef2 2px 3px); color: #0ef3; -webkit-text-stroke: .5px #0ef;
+  animation: xband 3.5s steps(20) infinite; animation-delay: var(--t, 0s); }
+:host([data-scan]) .title::before { animation: xbar1 ${SCAN_MS}ms steps(24) both; animation-delay: var(--s, 0s); }
+:host([data-scan]) .title::after { animation: xband1 ${SCAN_MS}ms steps(24) both; animation-delay: var(--s, 0s); }
+.panel > :first-child > button:first-of-type { margin-left: auto; }
+.panel > :first-child { cursor: move; user-select: none; touch-action: none; }
+/* Page scan: a white line crosses the viewport; under it the page goes dark and shows element outlines. */
+.scan { position: fixed; inset: 0; pointer-events: none; z-index: 2147483646; }
+.scan[hidden] { display: none; }
+.bones { position: absolute; inset: 0; background: repeating-linear-gradient(0deg, #0000 0 2px, #0ef2 2px 3px), #001c; }
+.bones div { position: absolute; box-sizing: border-box; border: 1px solid #0ef; background: #0ef2; }
+.beam { position: absolute; top: 0; bottom: 0; left: 0; width: 4px; background: #eef; box-shadow: 0 0 0 2px #0ef; }
+h2 { font-size: 11px; margin: 0 0 6px; letter-spacing: .15em; text-transform: uppercase; color: #ff0; text-shadow: 2px 2px 0 #c0f; }
 ul { list-style: none; margin: 0; padding: 0; }
-li { padding: 4px 0; border-top: 1px solid #eee; }
+li { padding: 6px 0; border-top: 2px dotted #336; }
 li:first-child { border-top: 0; }
-.flag { color: ${COLOR.fail}; font-weight: 600; }
-.muted { color: #555; }
+.flag { color: ${COLOR.fail}; font-weight: 900; text-transform: uppercase; text-shadow: 2px 2px 0 #001; animation: blink 1s steps(1) 4; }
+.muted { color: #99b; }
 .err { color: ${COLOR.fail}; }
-button, select, input { font: inherit; }
-button[aria-pressed="true"] { font-weight: 700; outline: 2px solid currentColor; }
+button, select, input { font: inherit; color: #eef; background: #226; border: 2px solid #001; border-radius: 0; padding: 1px 7px;
+  box-shadow: inset -2px -2px 0 #114, inset 2px 2px 0 #44a; }
+button { cursor: pointer; font-weight: 700; text-transform: uppercase; min-height: 24px; min-width: 24px; } /* WCAG 2.5.8 target size */
+button:hover { background: #338; }
+button:active { box-shadow: inset 2px 2px 0 #114; }
+button[aria-pressed="true"] { color: #001; background: #0ef; box-shadow: inset -2px -2px 0 #08a, inset 2px 2px 0 #aff; }
+:focus-visible { outline: 3px solid #0ff; outline-offset: 1px; }
+input::placeholder { color: #aac; }
+input[type=checkbox] { accent-color: #f0f; box-shadow: none; }
+option, optgroup { background: #113; color: #eef; }
 label { margin-right: 8px; white-space: nowrap; }
-code { font: 11px ui-monospace, monospace; }
+.layers { display: flex; flex-wrap: wrap; gap: 4px; }
+.layers button { flex: 1; white-space: nowrap; }
+.bad { color: #001; background: ${COLOR.fail}; padding: 0 4px; }
+.start { text-align: center; }
+.bar { display: flex; justify-content: space-between; align-items: center; margin-bottom: 6px; }
+.bar .badge { text-transform: uppercase; padding: 2px 6px; }
+.primary { width: 100%; font-size: 15px; padding: 8px; margin-bottom: 4px; color: #001; background: ${COLOR.pass};
+  box-shadow: inset -3px -3px 0 #084, inset 3px 3px 0 #afc; }
+.primary:hover { background: #4fa; }
+/* Motion off for people who ask; blinking never runs past a few seconds (WCAG 2.2.2). */
+@media (prefers-reduced-motion: reduce) { *, ::before, ::after { animation: none !important; } }
+code { font: 700 11px ui-monospace, Menlo, monospace; color: #0ef; }
+@media (prefers-reduced-motion: reduce) { *, *::before, *::after { animation: none !important; } .title::before, .title::after { display: none; } }
 `;
 
 export async function mount(adapter) {
   const realFetch = window.fetch.bind(window);
   const host = document.createElement('div');
   const root = host.attachShadow({ mode: 'open' });
-  root.innerHTML = `<style>${STYLE}</style><div class="boxes" aria-hidden="true"></div><section class="panel" aria-label="X-ray"></section>`;
+  root.innerHTML = `<style>${STYLE}</style><div class="boxes" aria-hidden="true"></div><div class="scan" aria-hidden="true" hidden><div class="bones"></div><div class="beam"></div></div><section class="panel" aria-label="X-ray"></section>`;
   document.body.append(host);
   const boxes = root.querySelector('.boxes');
   const panel = root.querySelector('.panel');
 
   const saved = JSON.parse(localStorage.getItem(STORE) ?? 'null');
+  if (saved && 'gates' in saved) saved.perms ??= saved.gates; // layer was called gates
   const s = {
-    on: saved ?? { all: true, gates: true, checklist: true, unmarked: false, network: true },
+    on: saved ?? { all: true, perms: true, checklist: true, unmarked: false, network: true },
     user: null,
     people: [],
     items: [],
@@ -54,10 +124,24 @@ export async function mount(adapter) {
     stale: [],
     calls: [],
     path: location.pathname,
+    // { picking, roles, levels, cards, i, marks, tally, fails } while a check run is on; a run saved by an older version is dropped.
+    run: [JSON.parse(localStorage.getItem(RUN_STORE) ?? 'null')].find((r) => r?.cards) ?? null,
     problem: '',
   };
   const shown = (layer) => s.on.all && s.on[layer];
   const save = () => localStorage.setItem(STORE, JSON.stringify(s.on));
+  const saveRun = () => (s.run ? localStorage.setItem(RUN_STORE, JSON.stringify(s.run)) : localStorage.removeItem(RUN_STORE));
+  const card = () => (s.run && !s.run.picking ? s.run.cards[s.run.i] : null);
+  const standIn = (c) => s.run.levels[c.level].person;
+  const signedInFor = (c) => String(s.user?.id) === String(standIn(c).id);
+  // Unmarked rows of the current card, once signed in as its stand-in on its page: their boxes flash.
+  // The run already took the tester to this card's page but they're elsewhere: the app sent this level away.
+  const bounced = (c) => c.route && !routeMatches(c.route, s.path) && s.run.moved === s.run.i;
+  const focusIds = () => {
+    const c = card();
+    if (!c || !signedInFor(c) || (c.route && !routeMatches(c.route, s.path) && !bounced(c))) return new Set();
+    return new Set(c.rows.filter((x) => !s.run.marks[x.id]).slice(0, OPEN_ROWS).map((x) => x.id)); // only the rows on show flash
+  };
 
   // Network layer: every fetch this page makes, cleared when the route changes.
   const shortUrl = (href) => {
@@ -112,11 +196,11 @@ export async function mount(adapter) {
     return r.status === 'pass' && s.stale.includes(`${id}|${s.user.id}`) ? 'stale' : r.status;
   };
   const hue = (text) => [...text].reduce((h, c) => (h * 31 + c.charCodeAt(0)) % 360, 7);
-  const gateColor = (gate) => (gate ? `hsl(${hue(gate)} 70% 38%)` : '#2563eb');
+  const gateColor = (gate) => (gate ? RAINBOW[hue(gate) % RAINBOW.length] : '#0ef');
 
-  function box(rect, color, label, dashed) {
+  function box(rect, color, label, dashed, focus) {
     const b = document.createElement('div');
-    b.className = `box${dashed ? ' dashed' : ''}${rect.top < 18 ? ' low' : ''}`; // no room above: label goes below
+    b.className = `box${dashed ? ' dashed' : ''}${rect.top < 18 ? ' low' : ''}${focus ? ' focus' : ''}`; // no room above: label goes below
     Object.assign(b.style, { left: `${rect.left}px`, top: `${rect.top}px`, width: `${rect.width}px`, height: `${rect.height}px`, borderColor: color });
     const tag = document.createElement('span');
     tag.textContent = label;
@@ -129,6 +213,7 @@ export async function mount(adapter) {
   function drawBoxes() {
     boxes.replaceChildren();
     const byId = new Map(s.items.map((i) => [i.id, i]));
+    const focused = focusIds();
     for (const el of document.querySelectorAll('[data-xray-id]')) {
       const r = el.getBoundingClientRect();
       if (!r.width && !r.height) continue;
@@ -137,7 +222,7 @@ export async function mount(adapter) {
       const gate = el.dataset.xrayGate ?? item?.gate ?? null;
       const labels = [];
       let color = null;
-      if (shown('gates')) {
+      if (shown('perms')) {
         color = gateColor(gate);
         labels.push(gate ? `${gate} → ${rolesFor(gate, adapter.roleDefaults ?? {}).join(', ') || 'overrides only'}` : 'everyone');
       }
@@ -156,7 +241,8 @@ export async function mount(adapter) {
         }
       }
       if (el.dataset.xrayNote && labels.length) labels.push(el.dataset.xrayNote);
-      if (labels.length) box(r, color, labels.join(' · '));
+      const focus = focused.has(id);
+      if (labels.length || focus) box(r, color ?? '#fff', labels.join(' · ') || id, false, focus);
     }
     if (shown('unmarked')) {
       for (const el of document.querySelectorAll(INTERACTIVE)) {
@@ -169,13 +255,76 @@ export async function mount(adapter) {
 
   const esc = (t) => String(t).replace(/[&<>"]/g, (c) => `&#${c.charCodeAt(0)};`);
 
+  // Check run card: one permission level on one page, every unfinished row at once. Sign-in and page changes wait for a click or Alt+[ / Alt+].
+  function runHtml(present) {
+    const run = s.run;
+    if (run.picking) {
+      return `<div><h2>Run · pick roles</h2><div class="run-roles">${(adapter.roles ?? []).map((role) => {
+        const p = s.people.find((x) => x.role === role);
+        return `<label><input type="checkbox" data-run-role="${esc(role)}" ${run.roles.includes(role) ? 'checked' : ''} ${p ? '' : 'disabled'}> ${esc(role)}${p ? '' : ' <span class="muted">(no one)</span>'}</label>`;
+      }).join('')}</div>
+        <div><button data-act="run-go">Start</button> <button data-act="run-stop">Cancel</button></div></div>`;
+    }
+    const c = card();
+    if (!c) {
+      const { pass, fail, skip } = run.tally;
+      return `<div><h2>Run · done</h2><p>${pass} pass · <span class="flag">${fail} fail</span> · ${skip} skipped</p>
+        ${run.fails.length ? `<ul>${run.fails.map((f) => `<li><code>${esc(f.id)}</code> as ${esc(f.level)}${f.note ? ` <span class="muted">· ${esc(f.note)}</span>` : ''}</li>`).join('')}</ul>` : ''}
+        <p><button data-act="run-copy">Copy as text</button>${adapter.fileBug ? ` <button data-act="run-file">File bug${run.tester ? ` as ${esc(run.tester.name)}` : ''}</button>` : ''}
+        <button data-act="run-stop">Close</button></p>${run.sent ? `<p class="muted">${esc(run.sent)}</p>` : ''}
+        ${run.sentText ? `<textarea readonly rows="6" cols="34" aria-label="Run report">${esc(run.sentText)}</textarea>` : ''}</div>`;
+    }
+    const lvl = run.levels[c.level];
+    const head = `<h2>Run · card ${run.i + 1} of ${run.cards.length}</h2>
+      <div class="muted">level ${c.level + 1} of ${run.levels.length}: <b>${esc(lvl.roles.join(' + '))}</b> as ${esc(lvl.person.name)} · <code>${esc(c.route ?? '*')}</code></div>`;
+    let body;
+    if (!signedInFor(c)) body = `<p><button data-act="run-signin">Sign in as ${esc(lvl.person.name)}</button></p>`;
+    else if (c.route && !routeMatches(c.route, s.path) && !bounced(c)) {
+      const href = routeHref(c.route);
+      body = href ? `<p><button data-act="run-route">Go to ${esc(href)}</button></p>` : `<p>Open any page matching <code>${esc(c.route)}</code>.</p>`;
+    } else {
+      body = `${bounced(c) ? `<p class="muted">Redirected to <code>${esc(s.path)}</code></p>` : ''}${listHtml(c.rows.map((row) => {
+        const m = run.marks[row.id]?.status;
+        const lost = row.expect && !present.has(row.id) && !bounced(c);
+        return fold(`r:${run.i}:${row.id}`, !!m, `<span class="run-row">${esc(cleanText(row.text))}</span>${m ? ` <span style="color:${COLOR[m]}">${m}</span>` : ''}`, `
+          <div><span class="badge" style="background:${row.expect ? COLOR.pass : COLOR.unchecked}">${row.expect ? 'SHOWS' : 'HIDDEN'}</span>${esc(expectText(row.expect, lvl.roles.join(' + ')))}</div>
+          ${lost ? '<div class="muted">Not found on page</div>' : ''}
+          <div class="muted">${row.rule ? `${esc(row.rule)} · ` : ''}<code>${esc(row.id)}</code></div>
+          <div>${['pass', 'fail'].map((v) => `<button data-act="run-mark" data-id="${esc(row.id)}" data-status="${v}" aria-pressed="${m === v}">${v}</button>`).join(' ')}
+            <input data-note="${esc(row.id)}" aria-label="Note for ${esc(row.id)}" placeholder="note" size="14" value="${esc(run.marks[row.id]?.note ?? '')}"></div>`);
+      }), `r:${run.i}`)}`;
+    }
+    return `<div>${head}${body}<p><button data-act="run-next">Next ›</button> <button data-act="run-level" title="${hint('level-next')}">Next level ›</button>
+      <button data-act="run-stop">Stop run</button></p></div>`;
+  }
+
+  // Passed or failed rows fold to one line; which ones you opened survives panel rebuilds.
+  const openRows = new Set();
+  const KEY_STORE = 'xray-keys';
+  const myKeys = JSON.parse(localStorage.getItem(KEY_STORE) ?? '{}');
+  const keyMap = () => bindings(myKeys);
+  const hint = (id) => keyLabel(keyMap()[id] ?? '');
+  const fold = (key, done, head, body) => ({ done, html: done
+    ? `<li><details data-fold="${esc(key)}"${openRows.has(key) ? ' open' : ''}><summary>${head}</summary>${body}</details></li>`
+    : `<li>${head}${body}</li>` });
+  // Checked rows fold into one "Checked" group on top; under it, only the next OPEN_ROWS still to check.
+  const listHtml = (rows, key) => {
+    const todo = rows.filter((x) => !x.done);
+    const done = rows.filter((x) => x.done);
+    const more = todo.length - OPEN_ROWS;
+    return `${done.length ? `<details data-fold="${esc(key)}"${openRows.has(key) ? ' open' : ''}><summary>Checked (${done.length})</summary><ul>${done.map((x) => x.html).join('')}</ul></details>` : ''}
+      ${todo.length ? `<ul>${todo.slice(0, OPEN_ROWS).map((x) => x.html).join('')}</ul>` : ''}
+      ${more > 0 ? `<p class="muted">+${more} more after this</p>` : ''}`;
+  };
+
   function panelHtml() {
-    if (!s.on.all) return `<div><button data-act="all" aria-pressed="false">X-ray</button><span class="muted">Alt+X</span></div>`;
+    if (!s.on.all) return `<div><button data-act="all" aria-pressed="false">X-ray</button><span class="muted">${hint('all')}</span></div>`;
     const byRole = {};
     for (const p of s.people) (byRole[p.role] ??= []).push(p);
     const present = new Set([...document.querySelectorAll('[data-xray-id]')].map((el) => el.dataset.xrayId));
     const here = s.items.filter((i) => present.has(i.id) || (i.route && routeMatches(i.route, s.path)));
     const u = s.user;
+    const failed = s.calls.filter((c) => c.status >= 400 || c.status === 'error').length;
     const rows = here.map((i) => {
       const st = statusOf(i.id);
       const expected = u ? expectVisible(i, u) : null;
@@ -185,25 +334,34 @@ export async function mount(adapter) {
         .map((v) => `<button data-act="mark" data-id="${esc(i.id)}" data-status="${v}" aria-pressed="${st === v || (v === 'pass' && st === 'stale')}">${v}</button>`)
         .join(' ');
       const opens = i.gate ? rolesFor(i.gate, adapter.roleDefaults ?? {}).join(', ') || 'overrides only' : 'everyone';
-      return `<li><code>${esc(i.id)}</code> <span style="color:${COLOR[st]}">${st}</span>${isHere ? '' : ' <span class="muted">(hidden)</span>'}
+      return fold(`c:${i.id}`, st === 'pass' || st === 'fail', `<code>${esc(i.id)}</code> <span style="color:${COLOR[st]}">${st}</span>${isHere ? '' : ' <span class="muted">(hidden)</span>'}`, `
         <div class="muted">Opens for: ${esc(opens)}</div>
         ${flag ? `<div class="flag">${flag}</div>` : ''}<div class="muted">${esc(i.text)}</div>
         <div>${buttons} <input data-note="${esc(i.id)}" aria-label="Note for ${esc(i.id)}" placeholder="note" size="14"
-          value="${esc(s.results[i.id]?.[String(u?.id)]?.note ?? '')}"></div></li>`;
+          value="${esc(s.results[i.id]?.[String(u?.id)]?.note ?? '')}"></div>`);
     });
-    return `
-      <div><strong>X-ray</strong>
-        <button data-act="all" aria-pressed="true" title="Alt+X">Hide</button></div>
-      <div role="group" aria-label="Layers">${LAYERS.map((l, n) => `<label><input type="checkbox" data-layer="${l}" ${s.on[l] ? 'checked' : ''}> ${l} <span class="muted">Alt+${n + 1}</span></label>`).join('')}</div>
-      <div><label>Sign in as <select data-act="person">
+    const back = (to = '') => `<button data-act="page" data-page="${to}">‹ Back</button>`;
+    const people = `<label>Sign in as <select data-act="person">
         ${u ? '' : '<option value="">…</option>'}
         ${Object.entries(byRole).map(([role, ps]) => `<optgroup label="${esc(role)}">${ps.map((p) => `<option value="${esc(p.id)}" ${String(p.id) === String(u?.id) ? 'selected' : ''}>${esc(p.name)}</option>`).join('')}</optgroup>`).join('')}
         </select></label>
-        ${u ? `<div class="muted">${esc(u.name ?? u.id)} · ${esc(u.role)} · perms: ${esc(u.perms.join(', ') || 'none')}</div>` : ''}</div>
+        ${u ? `<div class="muted">${esc(u.name ?? u.id)} · ${esc(u.role)} · perms: ${esc(u.perms.join(', ') || 'none')}</div>` : ''}`;
+    const pages = {
+      menu: () => `<div>${back()}<h2>Menu</h2><p>${people}</p><p><button data-act="page" data-page="keys">Keyboard shortcuts ›</button></p></div>`,
+      keys: () => `<div>${back('menu')}<h2>Keyboard shortcuts</h2>
+        <table>${ACTIONS.map(([id, what]) => `<tr><td>${esc(what)}</td><td><button data-act="key-set" data-id="${id}" aria-pressed="${s.recording === id}" aria-label="${esc(what)}: ${esc(hint(id) || 'no key')}">${s.recording === id ? 'press a key…' : esc(hint(id) || 'none')}</button>${keyMap()[id] ? ` <button data-act="key-clear" data-id="${id}" aria-label="Clear ${esc(what)}">×</button>` : ''}</td></tr>`).join('')}</table>
+        <p><button data-act="key-reset">Reset all</button></p></div>`,
+      network: () => `<div><div class="bar">${back()}<span class="badge" role="status" style="background:${failed ? COLOR.fail : COLOR.pass}">${failed ? `${failed} failed` : 'all ok'}</span></div><h2>Network · API calls</h2>${s.calls.length ? `<ul>${s.calls.map((c) => `<li><code>${esc(c.method)} ${esc(c.path)}</code> <span ${c.status >= 400 || c.status === 'error' ? 'class="err"' : 'class="muted"'}>${esc(c.status)}</span></li>`).join('')}</ul>` : '<p class="muted">None yet.</p>'}</div>`,
+    };
+    const main = () => `${s.run ? runHtml(present) : `<div class="start"><button data-act="run-start" class="primary">▶ Start run</button></div>
+      ${shown('checklist') ? `<div><h2>Checklist · <code>${esc(s.path)}</code></h2>${rows.length ? listHtml(rows, 'c') : '<p class="muted">None here</p>'}</div>` : ''}`}`;
+    return `
+      <div><span class="title" data-text="X-RAY" role="heading" aria-level="2" aria-label="X-ray">${[...'X-RAY'].map((c, n) => `<i aria-hidden="true" style="animation-delay:calc(var(--c, 0s) - ${n * 0.2}s)">${c}</i>`).join('')}</span>
+        <button data-act="page" data-page="menu" aria-pressed="${s.page === 'menu' || s.page === 'keys'}">Menu</button><button data-act="all" aria-pressed="true">Hide</button></div>
+      <div class="layers" role="group" aria-label="Show on the page">${LAYERS.map((l) => `<button data-act="layer" data-layer="${l}" aria-pressed="${!!s.on[l]}">${l}</button>`).join('')}<button data-act="page" data-page="network" aria-pressed="${s.page === 'network'}"${failed ? ` aria-label="network, ${failed} failed"` : ''}>network${failed ? ` <span class="bad">${failed}</span>` : ''}</button></div>
       ${s.problem ? `<p class="err" role="alert">${esc(s.problem)}</p>` : ''}
       ${s.errors.length ? `<ul class="err">${s.errors.map((e) => `<li>${esc(e)}</li>`).join('')}</ul>` : ''}
-      ${shown('checklist') ? `<div><h2>Checklist · <code>${esc(s.path)}</code></h2>${rows.length ? `<ul>${rows.join('')}</ul>` : '<p class="muted">No items for this route.</p>'}</div>` : ''}
-      ${shown('network') ? `<div><h2>API calls</h2>${s.calls.length ? `<ul>${s.calls.map((c) => `<li><code>${esc(c.method)} ${esc(c.path)}</code> <span ${c.status >= 400 || c.status === 'error' ? 'class="flag"' : 'class="muted"'}>${esc(c.status)}</span></li>`).join('')}</ul>` : '<p class="muted">None yet.</p>'}</div>` : ''}`;
+      ${(pages[s.page] ?? main)()}`;
   }
 
   let lastPanel = '';
@@ -216,10 +374,16 @@ export async function mount(adapter) {
     lastPanel = html;
     panel.className = s.on.all ? 'panel' : 'panel closed';
     panel.innerHTML = html;
+    // The panel is rebuilt on each change; start the title's animations from the page clock so they never jump back.
+    const title = panel.querySelector('.title');
+    title?.style.setProperty('--c', `${-performance.now() / 1000}s`);
+    title?.style.setProperty('--t', `${(beat - performance.now()) / 1000}s`);
+    if (scanStart) title?.style.setProperty('--s', `${(scanStart - performance.now()) / 1000}s`); // a rebuild mid-scan keeps the title sweep in step
     if (focusKey) [...panel.querySelectorAll('button, input, select')].find((el) => JSON.stringify(el.dataset) === focusKey)?.focus();
   }
 
   let queued = false;
+  let scrolledTo = '';
   function schedule() {
     if (queued) return;
     queued = true;
@@ -227,6 +391,15 @@ export async function mount(adapter) {
       queued = false;
       drawBoxes();
       drawPanel();
+      // Check run: bring the next unmarked row into view, once each.
+      const first = [...focusIds()][0];
+      if (first && scrolledTo !== `${s.run.i}:${first}`) {
+        const el = document.querySelector(`[data-xray-id="${CSS.escape(first)}"]`);
+        if (el) {
+          el.scrollIntoView({ block: 'center' });
+          scrolledTo = `${s.run.i}:${first}`;
+        }
+      }
     });
   }
 
@@ -247,15 +420,187 @@ export async function mount(adapter) {
     schedule();
   }
 
+  // Loading sequence: one x-ray line sweeps the page and the title. Under it the page shows element outlines ("bones");
+  // behind it the X-ray boxes appear.
+  const scanEl = root.querySelector('.scan');
+  let scanStart = 0;
+  let beat = performance.now(); // start of the title's sweep cycle
+  function scan() {
+    if (matchMedia('(prefers-reduced-motion: reduce)').matches) return;
+    const outlines = [];
+    for (const el of document.querySelectorAll(`[data-xray-id], ${INTERACTIVE}`)) {
+      const r = el.getBoundingClientRect();
+      if (!r.width && !r.height) continue;
+      const o = document.createElement('div');
+      Object.assign(o.style, { left: `${r.left}px`, top: `${r.top}px`, width: `${r.width}px`, height: `${r.height}px` });
+      outlines.push(o);
+    }
+    scanEl.querySelector('.bones').replaceChildren(...outlines);
+    const started = (scanStart = beat = performance.now());
+    scanEl.hidden = false;
+    host.dataset.scan = '';
+    panel.querySelector('.title')?.style.setProperty('--s', '0s');
+    panel.querySelector('.title')?.style.setProperty('--t', '0s');
+    const timing = { duration: SCAN_MS, easing: 'steps(48)' };
+    scanEl.querySelector('.bones').animate([{ clipPath: 'inset(0 94% 0 -6%)' }, { clipPath: 'inset(0 -6% 0 94%)' }], timing);
+    scanEl.querySelector('.beam').animate([
+      { transform: 'translateX(0)', opacity: 0 }, { opacity: 1, offset: 0.05 }, { opacity: 1, offset: 0.95 },
+      { transform: 'translateX(calc(100vw - 4px))', opacity: 0 },
+    ], timing);
+    boxes.animate([{ clipPath: 'inset(0 100% 0 0)' }, { clipPath: 'inset(0 0 0 0)' }], timing).finished.then(() => {
+      if (scanStart !== started) return; // a newer scan is running
+      scanEl.hidden = true;
+      delete host.dataset.scan;
+      scanStart = 0;
+    });
+  }
+
   function toggle(layer) {
     s.on[layer] = !s.on[layer];
+    if (layer === 'all' && s.on.all) scan();
     save();
+    schedule();
+  }
+
+  // Leave cards i..to-1: rows marked pass/fail are tallied, the rest count as skipped.
+  function leave(to) {
+    const run = s.run;
+    for (let k = run.i; k < Math.min(to, run.cards.length); k++) {
+      const c = run.cards[k];
+      for (const row of c.rows) {
+        const m = k === run.i ? run.marks[row.id] : null;
+        if (!m) run.tally.skip++;
+        else {
+          run.tally[m.status]++;
+          if (m.status === 'fail') run.fails.push({ id: row.id, level: run.levels[c.level].roles.join(' + '), route: c.route, text: cleanText(row.text), expect: row.expect, note: m.note });
+        }
+      }
+    }
+    Object.assign(run, { i: to, marks: {}, moved: null });
+  }
+
+  // Alt+] / Alt+[: the first card of the next or previous level, signed in as its stand-in on this same page.
+  async function jumpLevel(dir) {
+    const run = s.run;
+    const at = card()?.level ?? run.levels.length;
+    const target = at + dir;
+    if (target < 0) return;
+    const to = run.cards.findIndex((c) => c.level >= target);
+    if (dir < 0 && to === -1) return;
+    if (dir < 0) Object.assign(run, { i: to, marks: {}, moved: null }); // going back leaves tallies alone
+    else leave(to === -1 ? run.cards.length : to);
+    saveRun();
+    goNext();
+  }
+
+  // Take the tester to where the current card is checked: sign in as its stand-in, open its page.
+  // Once per card, so a page that level can't open (the app redirects) never loops; the buttons stay as a fallback.
+  function goNext() {
+    const run = s.run;
+    const c = card();
+    if (!c || run.moved === run.i) return schedule();
+    const href = c.route && !routeMatches(c.route, s.path) ? routeHref(c.route) : null;
+    if (signedInFor(c) && !href) return schedule();
+    run.moved = run.i;
+    saveRun();
+    if (!signedInFor(c)) return signIn(standIn(c).id, href ?? location.href);
+    location.assign(href);
+  }
+
+  async function signIn(id, href) {
+    try {
+      await adapter.signInAs(id);
+      location.assign(href);
+    } catch (err) {
+      s.problem = `Sign-in failed: ${err.message}`;
+      schedule();
+    }
+  }
+
+  async function runAct(act, t) {
+    const run = s.run;
+    const c = card();
+    if (act === 'run-start') s.run = { picking: true, roles: (adapter.roles ?? []).filter((role) => s.people.some((p) => p.role === role)), tester: s.user && { id: s.user.id, name: s.user.name }, levels: [], cards: [], i: 0, marks: {}, tally: { pass: 0, fail: 0, skip: 0 }, fails: [] };
+    if (act === 'run-stop') s.run = null;
+    if (act === 'run-copy' || act === 'run-file') {
+      const text = reportText({ tally: run.tally, fails: run.fails, calls: s.calls });
+      try {
+        if (act === 'run-copy') {
+          await navigator.clipboard.writeText(text);
+          Object.assign(run, { sent: 'Copied.', sentText: null });
+        } else {
+          // File as the person who started the run, not the stand-in signed in at the end.
+          if (run.tester && s.user?.id !== run.tester.id) {
+            await adapter.signInAs(run.tester.id);
+            s.user = await adapter.currentUser();
+          }
+          run.sent = `Filed${(await adapter.fileBug(text)) ?? ''}.`;
+        }
+      } catch (err) {
+        run.sent = `Didn't work: ${err.message}`;
+        if (act === 'run-copy') run.sentText = text; // shown to copy by hand
+      }
+    }
+    if (act === 'run-go') {
+      // A new run wipes old results so the checklist starts at zero too.
+      const cleared = await realFetch('/__xray/results', { method: 'DELETE' }).catch(() => null);
+      if (!cleared?.ok) {
+        s.problem = "Couldn't clear old results; run not started.";
+        s.run = null;
+        saveRun();
+        return schedule();
+      }
+      Object.assign(s, { results: {}, stale: [] });
+      // adapter.roles lists the most access first; a run climbs from the least.
+      const roles = [...(adapter.roles ?? [])].reverse().filter((role) => run.roles.includes(role));
+      const levels = buildLevels({ items: s.items, roles, roleDefaults: adapter.roleDefaults ?? {}, people: s.people });
+      Object.assign(run, { picking: false, levels, cards: buildCards({ items: s.items, levels, results: s.results, stale: s.stale }) });
+      saveRun();
+      return goNext();
+    }
+    if (act === 'run-level') return jumpLevel(1);
+    if (act === 'run-next') {
+      leave(run.i + 1);
+      saveRun();
+      return goNext();
+    }
+    if (act === 'run-mark') {
+      const note = panel.querySelector(`input[data-note="${CSS.escape(t.dataset.id)}"]`)?.value ?? '';
+      await mark(t.dataset.id, t.dataset.status);
+      if (s.problem) return schedule(); // not saved: stay here
+      run.marks[t.dataset.id] = { status: t.dataset.status, note };
+      if (c.rows.every((row) => run.marks[row.id])) {
+        leave(run.i + 1); // card done: on to the next one
+        saveRun();
+        return goNext();
+      }
+    }
+    saveRun();
+    if (act === 'run-route') return location.assign(routeHref(c.route));
+    if (act === 'run-signin') return signIn(standIn(c).id, routeHref(c.route) ?? location.href);
     schedule();
   }
 
   panel.addEventListener('click', (e) => {
     const t = e.target.closest('button');
+    if (t?.dataset.act?.startsWith('run-')) return runAct(t.dataset.act, t);
     if (t?.dataset.act === 'all') toggle('all');
+    if (t?.dataset.act === 'key-set') {
+      s.recording = s.recording === t.dataset.id ? null : t.dataset.id;
+      schedule();
+    }
+    if (t?.dataset.act === 'key-clear' || t?.dataset.act === 'key-reset') {
+      if (t.dataset.act === 'key-clear') myKeys[t.dataset.id] = '';
+      else for (const k of Object.keys(myKeys)) delete myKeys[k];
+      localStorage.setItem(KEY_STORE, JSON.stringify(myKeys));
+      schedule();
+    }
+    if (t?.dataset.act === 'page') {
+      s.page = s.page === t.dataset.page ? null : t.dataset.page || null; // the same button again goes back
+      s.recording = null;
+      schedule();
+    }
+    if (t?.dataset.act === 'layer') toggle(t.dataset.layer);
     if (t?.dataset.act === 'mark') {
       if (!s.user) s.problem = 'Sign in as someone first.';
       else mark(t.dataset.id, t.dataset.status);
@@ -264,7 +609,10 @@ export async function mount(adapter) {
   });
   panel.addEventListener('change', async (e) => {
     const t = e.target;
-    if (t.dataset.layer) toggle(t.dataset.layer);
+    if (t.dataset.runRole) {
+      s.run.roles = (adapter.roles ?? []).filter((role) => (role === t.dataset.runRole ? t.checked : s.run.roles.includes(role)));
+      saveRun();
+    }
     if (t.dataset.act === 'person' && t.value) {
       try {
         await adapter.signInAs(t.value);
@@ -276,13 +624,102 @@ export async function mount(adapter) {
     }
   });
   panel.addEventListener('focusout', () => setTimeout(schedule));
-  addEventListener('keydown', (e) => {
-    if (!e.altKey || e.ctrlKey || e.metaKey) return;
-    const n = e.code.startsWith('Digit') ? Number(e.code.slice(5)) : 0;
-    if (e.code === 'KeyX') toggle('all');
-    else if (n >= 1 && n <= LAYERS.length) toggle(LAYERS[n - 1]);
-    else return;
+  panel.addEventListener('toggle', (e) => {
+    const key = e.target.dataset?.fold;
+    if (key) e.target.open ? openRows.add(key) : openRows.delete(key);
+  }, true); // toggle doesn't bubble
+
+  // Drag the panel by its header. Near a window edge it sticks flush to it (magnetic) while you drag; docked to the
+  // right or bottom it stays anchored there as the panel or window changes size. The spot is kept between visits.
+  const POS = 'xray-pos';
+  const SNAP = 24;
+  const dock = (p) => Object.assign(panel.style, {
+    left: p.x === 'right' ? 'auto' : `${p.x}px`, right: p.x === 'right' ? '0' : 'auto',
+    top: p.y === 'bottom' ? 'auto' : `${p.y}px`, bottom: p.y === 'bottom' ? '0' : 'auto',
+  });
+  const snap = (x, y) => {
+    const { width, height } = panel.getBoundingClientRect();
+    const [maxX, maxY] = [innerWidth - width, innerHeight - height];
+    return {
+      x: x >= maxX - SNAP ? 'right' : Math.max(0, x) < SNAP ? 0 : Math.round(x),
+      y: y >= maxY - SNAP ? 'bottom' : Math.max(0, y) < SNAP ? 0 : Math.round(y),
+    };
+  };
+  const savedPos = JSON.parse(localStorage.getItem(POS) ?? 'null');
+  if (savedPos) dock(savedPos);
+  panel.addEventListener('pointerdown', (e) => {
+    if (e.button !== 0 || !panel.firstElementChild?.contains(e.target) || e.target.closest('button, input, select')) return;
+    const r = panel.getBoundingClientRect();
+    const [dx, dy] = [e.clientX - r.left, e.clientY - r.top];
+    let pos = null;
+    const move = (m) => dock((pos = snap(m.clientX - dx, m.clientY - dy)));
+    const end = () => {
+      panel.removeEventListener('pointermove', move);
+      if (pos) localStorage.setItem(POS, JSON.stringify(pos));
+    };
+    panel.setPointerCapture(e.pointerId);
+    panel.addEventListener('pointermove', move);
+    panel.addEventListener('pointerup', end, { once: true });
+    panel.addEventListener('pointercancel', end, { once: true });
     e.preventDefault();
+  });
+  // Every action can have a key; the tester's own choices live in localStorage, defaults in keys.js.
+  function runKey(id) {
+    const run = s.run;
+    const c = run && !run.picking ? card() : null;
+    if (id === 'all') toggle('all');
+    else if (LAYERS.includes(id)) toggle(id);
+    else if (id === 'keys' || id === 'menu' || id === 'network') s.page = s.page === id ? null : id;
+    else if (id === 'scan') scan();
+    else if (id === 'run-start') {
+      runAct('run-start').then(() => runAct('run-go')); // a fresh run with every role, no picker
+    } else if (id === 'pass' || id === 'fail') {
+      if (focusIds().size) runAct('run-mark', { dataset: { id: [...focusIds()][0], status: id } }); // the top unmarked row
+    } else if (id === 'level-prev' || id === 'level-next') {
+      if (run && !run.picking) jumpLevel(id === 'level-next' ? 1 : -1);
+    } else if (id === 'run-next' || id === 'run-signin' || id === 'run-route') {
+      if (c && (id === 'run-next' || (id === 'run-signin' ? !signedInFor(c) : routeHref(c.route)))) runAct(id);
+    } else if (id === 'run-copy' || id === 'run-file') {
+      if (run && !run.picking && !c && (id === 'run-copy' || adapter.fileBug)) runAct(id);
+    } else if (id === 'run-stop') {
+      if (run) runAct(id);
+    } else if (id === 'checked') {
+      const key = c ? `r:${run.i}` : 'c';
+      if (openRows.has(key)) openRows.delete(key);
+      else openRows.add(key);
+    } else if (id.startsWith('dock-')) {
+      // up/down moves to the top or bottom edge, left/right to that side; two presses reach any corner.
+      const [axis, to] = { 'dock-top': ['y', 0], 'dock-bottom': ['y', 'bottom'], 'dock-left': ['x', 0], 'dock-right': ['x', 'right'] }[id];
+      const b = panel.getBoundingClientRect();
+      const now = JSON.parse(localStorage.getItem(POS) ?? 'null') ?? { x: 'right', y: 'bottom' };
+      const pos = { x: now.x ?? Math.round(b.left), y: now.y ?? Math.round(b.top), [axis]: to };
+      dock(pos);
+      localStorage.setItem(POS, JSON.stringify(pos));
+    }
+    schedule();
+  }
+
+  addEventListener('keydown', (e) => {
+    const combo = comboOf(e);
+    if (!combo) return;
+    if (s.recording) {
+      if (e.code !== 'Escape') {
+        const taken = actionFor(keyMap(), combo);
+        if (taken && taken !== s.recording) myKeys[taken] = ''; // one key, one action
+        myKeys[s.recording] = combo;
+        localStorage.setItem(KEY_STORE, JSON.stringify(myKeys));
+      }
+      s.recording = null;
+      e.preventDefault();
+      return schedule();
+    }
+    const id = actionFor(keyMap(), combo);
+    if (!id) return;
+    // A key with no Ctrl/Alt/Cmd never fires while typing in a field.
+    const target = e.composedPath()[0];
+    if (!/Ctrl|Alt|Meta/.test(combo) && target?.closest?.('input, textarea, select, [contenteditable]')) return;
+    e.preventDefault();
+    runKey(id);
   });
   new MutationObserver(schedule).observe(document.body, { subtree: true, childList: true, attributes: true, characterData: true });
   addEventListener('scroll', schedule, true);
@@ -298,4 +735,5 @@ export async function mount(adapter) {
   ].map((p) => p.catch((e) => problems.push(e.message))));
   s.problem = problems.join(' ');
   schedule();
+  if (s.on.all) requestAnimationFrame(scan);
 }
