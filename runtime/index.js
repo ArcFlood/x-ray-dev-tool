@@ -666,12 +666,10 @@ export async function mount(adapter) {
       y: y >= maxY - SNAP ? 'bottom' : Math.max(0, y) < SNAP ? 0 : Math.round(y),
     };
   };
-  const savedPos = JSON.parse(localStorage.getItem(POS) ?? 'null');
-  if (savedPos) dock(savedPos);
-  addEventListener('resize', () => {
-    const p = JSON.parse(localStorage.getItem(POS) ?? 'null');
-    if (p) dock(p);
-  });
+  const savedPos = () => JSON.parse(localStorage.getItem(POS) ?? 'null');
+  const redock = () => { const p = savedPos(); if (p) dock(p); };
+  redock();
+  addEventListener('resize', redock);
   panel.addEventListener('pointerdown', (e) => {
     if (e.button !== 0 || !panel.firstElementChild?.contains(e.target) || e.target.closest('button, input, select')) return;
     const r = panel.getBoundingClientRect();
@@ -716,7 +714,7 @@ export async function mount(adapter) {
       // up/down moves to the top or bottom edge, left/right to that side; two presses reach any corner.
       const [axis, to] = { 'dock-top': ['y', 0], 'dock-bottom': ['y', 'bottom'], 'dock-left': ['x', 0], 'dock-right': ['x', 'right'] }[id];
       const b = panel.getBoundingClientRect();
-      const now = JSON.parse(localStorage.getItem(POS) ?? 'null') ?? { x: 'right', y: 'bottom' };
+      const now = savedPos() ?? { x: 'right', y: 'bottom' };
       const pos = { x: now.x ?? Math.round(b.left), y: now.y ?? Math.round(b.top), [axis]: to };
       dock(pos);
       localStorage.setItem(POS, JSON.stringify(pos));
