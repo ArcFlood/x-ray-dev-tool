@@ -6,6 +6,13 @@ import { buildLevels, buildCards, expectText, routeHref, cleanText, reportText }
 
 const LAYERS = ['perms', 'checklist', 'unmarked']; // outlines on the page; network is a page of the panel
 const INTERACTIVE = 'button, a[href], input:not([type=hidden]), select, textarea, [role=button]';
+// The marker an interactive element answers to: its own, or a wrapper's when that wrapper holds only this element.
+// A marker on a container of several (a nav, a card) covers none of them, so each still needs its own.
+export const markerOf = (el) => {
+  if (el.hasAttribute('data-xray-id')) return el;
+  const wrap = el.closest('[data-xray-id]');
+  return wrap && wrap.querySelectorAll(INTERACTIVE).length === 1 ? wrap : null;
+};
 // 12-bit pixel palette: every color is #rgb (4 bits a channel), hard edges, no blur.
 const COLOR = { pass: '#0f8', fail: '#f24', unchecked: '#99b', stale: '#fb0', unmarked: '#c6f' };
 const RAINBOW = ['#f22', '#f80', '#fe0', '#8f0', '#0f8', '#0ef', '#08f', '#c4f'];
@@ -137,7 +144,7 @@ export async function mount(adapter) {
     const ids = new Set(s.items.map((i) => i.id));
     const seen = (el) => { const r = el.getBoundingClientRect(); return r.width || r.height; };
     return [
-      ...[...document.querySelectorAll(INTERACTIVE)].filter((el) => seen(el) && !el.closest('[data-xray-id]')).map((el) => ({ el, label: 'unmarked' })),
+      ...[...document.querySelectorAll(INTERACTIVE)].filter((el) => seen(el) && !markerOf(el)).map((el) => ({ el, label: 'unmarked' })),
       ...[...document.querySelectorAll('[data-xray-id]')].filter((el) => seen(el) && !ids.has(el.dataset.xrayId)).map((el) => ({ el, label: `${el.dataset.xrayId}: not in checklist` })),
     ];
   };
