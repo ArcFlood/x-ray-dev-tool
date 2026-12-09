@@ -1,0 +1,11 @@
+{
+  "name": "x-ray-dev-tool",
+  "owner": { "name": "Noah Powell" },
+  "plugins": [
+    {
+      "name": "x-ray-vision",
+      "source": "./",
+      "description": "Dev-only overlay: who can see each element, what each page calls, and what has been checked per role."
+    }
+  ]
+}

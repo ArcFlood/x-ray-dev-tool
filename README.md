@@ -1,1 +1,67 @@
 # x-ray-dev-tool
+
+A dev-only overlay for web apps with roles and permissions. On the running app it shows:
+
+- **gates**: which permission or role each marked element needs, and which roles that opens for
+- **checklist**: pass / fail / unchecked per element for the person you are signed in as, and a red flag when an element shows for someone who should not see it
+- **unmarked**: buttons, links and inputs that have no marker yet (the ones nobody has checked)
+- **network**: every API call the current page made, with its status
+
+Switch between real seeded people in one click, mark items pass or fail, and the results save to `xray/results.json` in your repo. None of it reaches a production build.
+
+## Install (Claude Code)
+
+```
+/plugin marketplace add ArcFlood/x-ray-dev-tool
+/plugin install x-ray-vision@x-ray-dev-tool
+```
+
+Then, in your project:
+
+- `/xray-init` adds the overlay, adapter, checklist, Vite plugin and CI check.
+- `/xray-scan` finds role and permission checks in the UI, adds markers, and adds checklist items.
+- `/xray-report` lists failed, stale and unchecked items per role. `/xray-report playwright` also writes tests for the failures.
+
+Run your dev server and press **Alt+X**. **Alt+1** to **Alt+4** toggle each layer.
+
+## Requirements
+
+- Vite (v1).
+- A dev-only sign-in that can sign in as any seeded person. X-ray uses it; it never changes permissions.
+- Node 20.12 or newer for the scripts.
+
+## Manual setup
+
+1. Copy `runtime/` to `xray/runtime/` next to your Vite config.
+2. Write `xray/adapter.js`:
+
+   ```js
+   export const roles = ['leadership', 'manager', 'crew', 'client'];
+   export const roleDefaults = { leadership: ['accounting', 'coordinate_events'], manager: ['coordinate_events'], crew: [], client: [] };
+   export const listPeople = () => fetch('/api/dev/people').then((r) => r.json()); // [{ id, name, role }]
+   export const signInAs = (id) => fetch('/api/dev/login', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ person_id: Number(id) }) });
+   export const currentUser = () => fetch('/api/me').then((r) => r.json()); // { id, name, role, perms }
+   ```
+
+3. `vite.config`: `plugins: [react(), xrayPlugin()]`, with `import { xrayPlugin } from './xray/runtime/vite-plugin.js'`.
+4. App entry: `if (import.meta.env.DEV) Promise.all([import('../xray/adapter.js'), import('../xray/runtime/index.js')]).then(([a, m]) => m.mount(a));`
+5. Mark elements: `<button {...xray({ id: 'requests.new-button', gate: 'perm:coordinate_events' })}>`.
+6. List them in `xray/checklist.md`:
+
+   ```md
+   ## /requests
+   - [requests.new-button] gate: perm:coordinate_events. Opens New Request.
+   - [requests.approve] gate: perm:coordinate_events. hide: client. API rejects others with 403.
+   ```
+
+7. CI, after the build: `node xray/runtime/check-build.js dist` fails if any X-ray string reached the build.
+
+## Safety
+
+- The overlay loads only behind `import.meta.env.DEV`; `xray()` returns `{}` in builds.
+- `/__xray/*` exists only in the Vite dev server, answers only requests from the same machine, and refuses other sites' pages.
+- `results.json` holds seeded person ids, roles, statuses and your notes. Nothing is sent anywhere else.
+
+## License
+
+MIT

@@ -1,0 +1,137 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { EventEmitter } from 'node:events';
+import { parseChecklist, routeMatches } from '../runtime/checklist.js';
+import { gateOpen, expectVisible, rolesFor } from '../runtime/gate.js';
+import { handler, validate } from '../runtime/vite-plugin.js';
+import { findStale, summarize } from '../runtime/report.js';
+import { findLeaks } from '../runtime/check-build.js';
+
+const MD = `# Checklist
+## /requests
+- [requests.new-button] gate: perm:coordinate_events. Opens New Request.
+- [requests.approve] gate: perm:coordinate_events|role:lead. hide: client. Approve.
+## /events/:id
+- [events.notes] Visible to all signed-in people.
+- [Bad Id] gate: nope.
+- [events.notes] duplicate
+`;
+
+test('checklist parser reads routes, gates, exceptions, and reports errors', () => {
+  const { items, errors } = parseChecklist(MD);
+  assert.deepEqual(items[0], {
+    id: 'requests.new-button', route: '/requests', gate: 'perm:coordinate_events', show: [], hide: [], text: 'gate: perm:coordinate_events. Opens New Request.',
+  });
+  assert.equal(items[1].gate, 'perm:coordinate_events|role:lead');
+  assert.deepEqual(items[1].hide, ['client']);
+  assert.equal(items[2].gate, null);
+  assert.equal(items[2].route, '/events/:id');
+  assert.equal(errors.length, 3);
+  assert.match(errors[0], /line 7: id "Bad Id"/);
+  assert.match(errors[1], /gate "nope"/);
+  assert.match(errors[2], /duplicate id "events.notes"/);
+});
+
+test('route patterns', () => {
+  assert.ok(routeMatches('/events/:id', '/events/42'));
+  assert.ok(routeMatches('/events/:id', '/events/42/'));
+  assert.ok(!routeMatches('/events/:id', '/events/42/edit'));
+  assert.ok(routeMatches('*', '/anything'));
+  assert.ok(!routeMatches('/requests', '/requests-old'));
+});
+
+test('gates and expectations', () => {
+  const manager = { role: 'manager', perms: ['coordinate_events'] };
+  const client = { role: 'client', perms: ['coordinate_events'] };
+  assert.ok(gateOpen(null, client));
+  assert.ok(gateOpen('perm:coordinate_events', manager));
+  assert.ok(gateOpen('perm:x|role:client', client));
+  assert.ok(!gateOpen('perm:x', manager));
+  assert.ok(!gateOpen('typo:x', manager));
+  const item = { gate: 'perm:coordinate_events', hide: ['client'], show: [] };
+  assert.ok(expectVisible(item, manager));
+  assert.ok(!expectVisible(item, client), 'hide: wins over the gate');
+  assert.ok(expectVisible({ gate: 'perm:x', show: ['client'], hide: [] }, client));
+  assert.deepEqual(rolesFor('perm:a|role:client', { leadership: ['a'], crew: [], client: [] }), ['leadership', 'client']);
+});
+
+test('results validation', () => {
+  const items = [{ id: 'a.b' }];
+  const ok = { id: 'a.b', person: 3, role: 'crew', status: 'pass', note: 'fine' };
+  assert.equal(validate(ok, items), null);
+  assert.match(validate({ ...ok, id: 'x.y' }, items), /unknown item/);
+  assert.match(validate({ ...ok, status: 'maybe' }, items), /status/);
+  assert.match(validate({ ...ok, person: '' }, items), /person/);
+  assert.match(validate({ ...ok, role: '../etc' }, items), /role/);
+  assert.match(validate({ ...ok, note: 'x'.repeat(2001) }, items), /note/);
+  assert.match(validate(null, items), /object/);
+});
+
+function call(root, { method = 'GET', url = '/state', body, remote = '127.0.0.1', headers = {} }) {
+  return new Promise((resolve) => {
+    const req = new EventEmitter();
+    Object.assign(req, { method, url, socket: { remoteAddress: remote }, headers: { host: 'localhost:5173', ...headers }, destroy() {} });
+    const res = {
+      statusCode: 0, writableEnded: false, setHeader() {},
+      end(text) { this.writableEnded = true; resolve({ status: this.statusCode, body: JSON.parse(text) }); },
+    };
+    handler(root)(req, res);
+    if (body !== undefined) req.emit('data', Buffer.from(body));
+    req.emit('end');
+  });
+}
+
+test('dev endpoint: state, write, guards', async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'xray-'));
+  fs.writeFileSync(path.join(root, 'checklist.md'), MD);
+
+  const state = await call(root, {});
+  assert.equal(state.status, 200);
+  assert.equal(state.body.items.length, 5);
+  assert.deepEqual(state.body.results, {});
+
+  const saved = await call(root, { method: 'POST', url: '/results', body: JSON.stringify({ id: 'requests.approve', person: 7, role: 'lead', status: 'fail', note: 'shows for crew' }) });
+  assert.equal(saved.status, 200);
+  assert.equal(saved.body.status, 'fail');
+  const onDisk = JSON.parse(fs.readFileSync(path.join(root, 'results.json'), 'utf8'));
+  assert.equal(onDisk['requests.approve']['7'].note, 'shows for crew');
+  assert.deepEqual(fs.readdirSync(root).filter((f) => f.endsWith('.tmp')), [], 'temp file renamed away');
+
+  assert.equal((await call(root, { method: 'POST', url: '/results', body: '{bad' })).status, 400);
+  assert.equal((await call(root, { method: 'POST', url: '/results', body: JSON.stringify({ id: 'nope.x', person: 1, role: 'crew', status: 'pass' }) })).status, 400);
+  assert.equal((await call(root, { remote: '10.6.1.40' })).status, 403);
+  assert.equal((await call(root, { headers: { origin: 'https://evil.example' } })).status, 403);
+  assert.equal((await call(root, { headers: { origin: 'http://localhost:5173' } })).status, 200);
+  assert.equal((await call(root, { url: '/other' })).status, 404);
+
+  fs.writeFileSync(path.join(root, 'results.json'), '{broken');
+  assert.equal((await call(root, { method: 'POST', url: '/results', body: JSON.stringify({ id: 'requests.approve', person: 7, role: 'lead', status: 'pass' }) })).status, 500);
+  assert.equal(fs.readFileSync(path.join(root, 'results.json'), 'utf8'), '{broken', 'a broken file is never overwritten');
+});
+
+test('staleness and per-role summary', () => {
+  const results = {
+    'a.one': { 1: { role: 'crew', status: 'pass', commit: 'old' }, 2: { role: 'lead', status: 'fail', commit: 'old' } },
+    'a.two': { 1: { role: 'crew', status: 'pass', commit: 'gone' } },
+  };
+  const changed = { old: ['/src/One.tsx'], gone: null };
+  const stale = findStale(results, (c) => changed[c], (file, id) => file === '/src/One.tsx' && id === 'a.one');
+  assert.deepEqual(stale, ['a.one|1', 'a.one|2', 'a.two|1']);
+  const items = [{ id: 'a.one' }, { id: 'a.two' }, { id: 'a.three' }];
+  const sum = summarize(items, results, ['crew', 'lead', 'client'], stale);
+  assert.deepEqual(sum.crew, { fail: [], unchecked: ['a.three'], stale: ['a.one', 'a.two'] });
+  assert.deepEqual(sum.lead, { fail: ['a.one'], unchecked: ['a.two', 'a.three'], stale: ['a.one'] });
+  assert.deepEqual(sum.client.unchecked, ['a.one', 'a.two', 'a.three']);
+});
+
+test('build check finds leaked strings in text files only', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'xray-dist-'));
+  fs.mkdirSync(path.join(dir, 'assets'));
+  fs.writeFileSync(path.join(dir, 'index.html'), '<div id=root></div>');
+  fs.writeFileSync(path.join(dir, 'assets', 'app.js'), 'fetch("/__xray/state")');
+  fs.writeFileSync(path.join(dir, 'assets', 'app.js.map'), 'data-xray-id');
+  assert.deepEqual(findLeaks(dir), [path.join('assets', 'app.js') + ': __xray']);
+});
