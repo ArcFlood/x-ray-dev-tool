@@ -8,10 +8,10 @@ const LAYERS = ['perms', 'checklist', 'unmarked']; // outlines on the page; netw
 const INTERACTIVE = 'button, a[href], input:not([type=hidden]), select, textarea, [role=button]';
 // The marker an interactive element answers to: its own, or a wrapper's when that wrapper holds only this element.
 // A marker on a container of several (a nav, a card) covers none of them, so each still needs its own.
-export const markerOf = (el) => {
+export const markerOf = (el, count = (wrap) => wrap.querySelectorAll(INTERACTIVE).length) => {
   if (el.hasAttribute('data-xray-id')) return el;
   const wrap = el.closest('[data-xray-id]');
-  return wrap && wrap.querySelectorAll(INTERACTIVE).length === 1 ? wrap : null;
+  return wrap && count(wrap) === 1 ? wrap : null;
 };
 // 12-bit pixel palette: every color is #rgb (4 bits a channel), hard edges, no blur.
 const COLOR = { pass: '#0f8', fail: '#f24', unchecked: '#99b', stale: '#fb0', unmarked: '#c6f' };
@@ -140,14 +140,18 @@ export async function mount(adapter) {
   const shown = (layer) => s.on.all && s.on[layer];
   // What the checklist is missing on this page: interactive elements with no marker on or around them, and markers
   // whose id has no checklist item. After /xray-init this should be empty.
-  const gaps = () => {
+  // Found once per redraw (reset in schedule), and each wrapper is counted once, so a big marked list stays cheap.
+  let found = null;
+  const gaps = () => found ??= (() => {
     const ids = new Set(s.items.map((i) => i.id));
     const seen = (el) => { const r = el.getBoundingClientRect(); return r.width || r.height; };
+    const counts = new Map();
+    const count = (w) => counts.get(w) ?? counts.set(w, w.querySelectorAll(INTERACTIVE).length).get(w);
     return [
-      ...[...document.querySelectorAll(INTERACTIVE)].filter((el) => seen(el) && !markerOf(el)).map((el) => ({ el, label: 'unmarked' })),
+      ...[...document.querySelectorAll(INTERACTIVE)].filter((el) => seen(el) && !markerOf(el, count)).map((el) => ({ el, label: 'unmarked' })),
       ...[...document.querySelectorAll('[data-xray-id]')].filter((el) => seen(el) && !ids.has(el.dataset.xrayId)).map((el) => ({ el, label: `${el.dataset.xrayId}: not in checklist` })),
     ];
-  };
+  })();
   const save = () => localStorage.setItem(STORE, JSON.stringify(s.on));
   const saveRun = () => (s.run ? localStorage.setItem(RUN_STORE, JSON.stringify(s.run)) : localStorage.removeItem(RUN_STORE));
   const card = () => (s.run && !s.run.picking ? s.run.cards[s.run.i] : null);
@@ -211,7 +215,7 @@ export async function mount(adapter) {
 
   const statusOf = (id) => {
     const r = s.user && s.results[id]?.[String(s.user.id)];
-    if (!r) return 'unchecked';
+    if (r?.status !== 'pass' && r?.status !== 'fail') return 'unchecked'; // results.json is committed: show only known values
     return r.status === 'pass' && s.stale.includes(`${id}|${s.user.id}`) ? 'stale' : r.status;
   };
   const hue = (text) => [...text].reduce((h, c) => (h * 31 + c.charCodeAt(0)) % 360, 7);
@@ -396,15 +400,18 @@ export async function mount(adapter) {
     title?.style.setProperty('--t', `${(beat - performance.now()) / 1000}s`);
     if (scanStart) title?.style.setProperty('--s', `${(scanStart - performance.now()) / 1000}s`); // a rebuild mid-scan keeps the title sweep in step
     if (focusKey) [...panel.querySelectorAll('button, input, select')].find((el) => JSON.stringify(el.dataset) === focusKey)?.focus();
+    afterDraw(); // the panel's size just changed; keep it inside the window
   }
 
   let queued = false;
+  let afterDraw = () => {}; // set to redock once the drag code below has run
   let scrolledTo = '';
   function schedule() {
     if (queued) return;
     queued = true;
     requestAnimationFrame(() => {
       queued = false;
+      found = null;
       drawBoxes();
       drawPanel();
       // Check run: bring the next unmarked row into view, once each.
@@ -666,12 +673,11 @@ export async function mount(adapter) {
       y: y >= maxY - SNAP ? 'bottom' : Math.max(0, y) < SNAP ? 0 : Math.round(y),
     };
   };
-  const savedPos = JSON.parse(localStorage.getItem(POS) ?? 'null');
-  if (savedPos) dock(savedPos);
-  addEventListener('resize', () => {
-    const p = JSON.parse(localStorage.getItem(POS) ?? 'null');
-    if (p) dock(p);
-  });
+  const savedPos = () => JSON.parse(localStorage.getItem(POS) ?? 'null');
+  const redock = () => { const p = savedPos(); if (p) dock(p); };
+  redock();
+  afterDraw = redock;
+  addEventListener('resize', redock);
   panel.addEventListener('pointerdown', (e) => {
     if (e.button !== 0 || !panel.firstElementChild?.contains(e.target) || e.target.closest('button, input, select')) return;
     const r = panel.getBoundingClientRect();
@@ -716,7 +722,7 @@ export async function mount(adapter) {
       // up/down moves to the top or bottom edge, left/right to that side; two presses reach any corner.
       const [axis, to] = { 'dock-top': ['y', 0], 'dock-bottom': ['y', 'bottom'], 'dock-left': ['x', 0], 'dock-right': ['x', 'right'] }[id];
       const b = panel.getBoundingClientRect();
-      const now = JSON.parse(localStorage.getItem(POS) ?? 'null') ?? { x: 'right', y: 'bottom' };
+      const now = savedPos() ?? { x: 'right', y: 'bottom' };
       const pos = { x: now.x ?? Math.round(b.left), y: now.y ?? Math.round(b.top), [axis]: to };
       dock(pos);
       localStorage.setItem(POS, JSON.stringify(pos));

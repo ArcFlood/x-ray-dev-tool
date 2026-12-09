@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { EventEmitter } from 'node:events';
+import { execFileSync, spawnSync } from 'node:child_process';
 import { parseChecklist, routeMatches } from '../runtime/checklist.js';
 import { gateOpen, expectVisible, rolesFor } from '../runtime/gate.js';
 import { handler, validate } from '../runtime/vite-plugin.js';
@@ -162,4 +163,82 @@ test('markerOf: own marker, single-element wrapper, and a container that marks s
   assert.equal(markerOf(inWrap)?.id, 'a.wrap');
   assert.equal(markerOf(b1), null);
   assert.equal(markerOf(b2), null);
+});
+
+test('checklist: Windows line endings and hide/show without a closing period', () => {
+  const { items, errors } = parseChecklist('## /x\r\n- [a.b] gate: perm:x. Hi.\r\n- [a.c] hide: Client, crew\r\n- [a.d] show: lead\r\n');
+  assert.deepEqual(errors, []);
+  assert.equal(items.length, 3);
+  assert.equal(items[0].route, '/x');
+  assert.equal(items[0].gate, 'perm:x');
+  assert.deepEqual(items[1].hide, ['client', 'crew']);
+  assert.deepEqual(items[2].show, ['lead']);
+});
+
+test('dev endpoint: two saves at once both land', async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'xray-'));
+  fs.writeFileSync(path.join(root, 'checklist.md'), MD);
+  // Both requests arrive before either body ends, as two quick clicks do.
+  const start = (id) => {
+    const req = new EventEmitter();
+    Object.assign(req, { method: 'POST', url: '/results', socket: { remoteAddress: '127.0.0.1' }, headers: { host: 'localhost:5173' }, destroy() {} });
+    const done = new Promise((resolve) => handler(root)(req, { statusCode: 0, writableEnded: false, setHeader() {}, end() { this.writableEnded = true; resolve(this.statusCode); } }));
+    return { finish: () => { req.emit('data', Buffer.from(JSON.stringify({ id, person: 1, role: 'lead', status: 'pass' }))); req.emit('end'); return done; } };
+  };
+  const [a, b] = [start('requests.approve'), start('requests.new-button')];
+  assert.deepEqual([await a.finish(), await b.finish()], [200, 200]);
+  const saved = JSON.parse(fs.readFileSync(path.join(root, 'results.json'), 'utf8'));
+  assert.deepEqual(Object.keys(saved).sort(), ['requests.approve', 'requests.new-button']);
+});
+
+test('dev endpoint: refuses other host names (DNS rebinding) and a null origin', async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'xray-'));
+  fs.writeFileSync(path.join(root, 'checklist.md'), MD);
+  const rebound = await call(root, { headers: { host: 'evil.example:5173', origin: 'http://evil.example:5173' } });
+  assert.equal(rebound.status, 403);
+  assert.equal((await call(root, { headers: { origin: 'null' } })).status, 403);
+  for (const host of ['localhost:5173', '127.0.0.1:5173', '[::1]:5173']) {
+    assert.equal((await call(root, { headers: { host } })).status, 200, host);
+  }
+});
+
+test('build check CLI: exit codes, an empty build, .cjs and .json', () => {
+  const run = (dir) => spawnSync(process.execPath, [path.resolve('runtime/check-build.js'), ...(dir ? [dir] : [])]).status;
+  const dist = (files) => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'xray-dist-'));
+    for (const [name, text] of Object.entries(files)) fs.writeFileSync(path.join(dir, name), text);
+    return dir;
+  };
+  assert.equal(run(dist({ 'index.html': '<div id=root></div>', 'app.js': 'ok()' })), 0);
+  assert.equal(run(dist({ 'app.js': 'fetch("/__xray/state")' })), 1);
+  assert.equal(run(dist({ 'server.cjs': 'x("data-xray-id")' })), 1);
+  assert.equal(run(dist({ 'manifest.json': '{"a":"__xray"}' })), 1);
+  assert.equal(run(dist({})), 1, 'an empty build is not a clean build');
+  assert.equal(run(dist({ 'notes.txt': 'hi' })), 1, 'nothing scannable is not a clean build');
+  assert.equal(run(path.join(os.tmpdir(), 'xray-no-such-dir')), 1);
+  assert.equal(run(), 1);
+});
+
+test('gate: hide wins when hide and show both name the role', () => {
+  const item = { gate: null, hide: ['client'], show: ['client'] };
+  assert.equal(expectVisible(item, { role: 'client', perms: [] }), false);
+});
+
+test('report: a code change naming an id makes its result stale; results.json changes never do', () => {
+  const top = fs.mkdtempSync(path.join(os.tmpdir(), 'xray-git-'));
+  const git = (...args) => execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@t', ...args], { cwd: top, stdio: 'pipe' }).toString().trim();
+  const dir = path.join(top, 'xray');
+  fs.mkdirSync(dir);
+  fs.writeFileSync(path.join(dir, 'checklist.md'), '## /x\n- [a.one] One.\n- [a.two] Two.\n');
+  fs.writeFileSync(path.join(dir, 'adapter.js'), "export const roles = ['crew'];\n");
+  fs.writeFileSync(path.join(top, 'One.jsx'), "xray({ id: 'a.one' })\n");
+  git('init', '-q');
+  git('add', '-A');
+  git('commit', '-qm', 'one');
+  const commit = git('rev-parse', 'HEAD');
+  const result = { role: 'crew', status: 'pass', commit };
+  fs.writeFileSync(path.join(dir, 'results.json'), JSON.stringify({ 'a.one': { 1: result }, 'a.two': { 1: result } }));
+  fs.appendFileSync(path.join(top, 'One.jsx'), '// changed\n');
+  spawnSync(process.execPath, [path.resolve('runtime/report.js'), dir]);
+  assert.deepEqual(JSON.parse(fs.readFileSync(path.join(dir, 'stale.json'), 'utf8')), ['a.one|1']);
 });
