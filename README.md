@@ -78,7 +78,7 @@ Run your dev server and press **Alt+X**. **Alt+1** to **Alt+4** toggle each laye
 ## Safety
 
 - The overlay loads only behind `import.meta.env.DEV`; `xray()` returns `{}` in builds.
-- `/__xray/*` exists only in the Vite dev server, answers only requests from the same machine, and refuses other sites' pages.
+- `/__xray/*` exists only in the Vite dev server. It answers only requests from the same machine addressed to `localhost`, `127.0.0.1` or `[::1]`, and refuses other sites' pages (including DNS rebinding).
 - `results.json` holds seeded person ids, roles, statuses and your notes. Nothing is sent anywhere else.
 
 ## License

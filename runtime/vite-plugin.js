@@ -6,6 +6,8 @@ import { parseChecklist } from './checklist.js';
 
 const STATUSES = new Set(['pass', 'fail', 'unchecked']);
 const LOOPBACK = new Set(['127.0.0.1', '::1', '::ffff:127.0.0.1']);
+const LOCAL_NAMES = new Set(['localhost', '127.0.0.1', '[::1]']);
+const parse = (url) => { try { return new URL(url); } catch { return null; } };
 const MAX_BODY = 1_000_000;
 
 export function xrayPlugin({ dir = 'xray' } = {}) {
@@ -53,8 +55,10 @@ export const handler = (root) => (req, res) => {
   };
   // The dev server may listen on a shared network (--host); results stay a local-machine feature.
   if (!LOOPBACK.has(req.socket.remoteAddress)) return send(403, { error: 'X-ray answers localhost only' });
+  // DNS rebinding: a site whose name now points at 127.0.0.1 passes the address check, but not this one.
+  if (!LOCAL_NAMES.has(parse(`http://${req.headers.host}`)?.hostname)) return send(403, { error: 'X-ray answers localhost only' });
   // Vite allows any origin by default; stop another site in the same browser from writing results.
-  if (req.headers.origin && new URL(req.headers.origin).host !== req.headers.host) return send(403, { error: 'cross-origin request' });
+  if (req.headers.origin && parse(req.headers.origin)?.host !== req.headers.host) return send(403, { error: 'cross-origin request' });
 
   const file = (name) => path.join(root, name);
   let items, errors, results, stale;
@@ -107,8 +111,10 @@ export const handler = (root) => (req, res) => {
       checked_at: new Date().toISOString(),
       commit: gitSha(root),
     };
-    (results[body.id] ??= {})[String(body.person)] = entry;
     try {
+      // Read again now: another save may have landed while this body was arriving.
+      results = readJson(file('results.json'), {});
+      (results[body.id] ??= {})[String(body.person)] = entry;
       writeAtomic(file('results.json'), `${JSON.stringify(results, null, 2)}\n`);
     } catch (e) {
       return send(500, { error: `cannot write results: ${e.message}` });

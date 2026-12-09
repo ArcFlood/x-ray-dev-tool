@@ -163,3 +163,40 @@ test('markerOf: own marker, single-element wrapper, and a container that marks s
   assert.equal(markerOf(b1), null);
   assert.equal(markerOf(b2), null);
 });
+
+test('checklist: Windows line endings and hide/show without a closing period', () => {
+  const { items, errors } = parseChecklist('## /x\r\n- [a.b] gate: perm:x. Hi.\r\n- [a.c] hide: Client, crew\r\n- [a.d] show: lead\r\n');
+  assert.deepEqual(errors, []);
+  assert.equal(items.length, 3);
+  assert.equal(items[0].route, '/x');
+  assert.equal(items[0].gate, 'perm:x');
+  assert.deepEqual(items[1].hide, ['client', 'crew']);
+  assert.deepEqual(items[2].show, ['lead']);
+});
+
+test('dev endpoint: two saves at once both land', async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'xray-'));
+  fs.writeFileSync(path.join(root, 'checklist.md'), MD);
+  // Both requests arrive before either body ends, as two quick clicks do.
+  const start = (id) => {
+    const req = new EventEmitter();
+    Object.assign(req, { method: 'POST', url: '/results', socket: { remoteAddress: '127.0.0.1' }, headers: { host: 'localhost:5173' }, destroy() {} });
+    const done = new Promise((resolve) => handler(root)(req, { statusCode: 0, writableEnded: false, setHeader() {}, end() { this.writableEnded = true; resolve(this.statusCode); } }));
+    return { finish: () => { req.emit('data', Buffer.from(JSON.stringify({ id, person: 1, role: 'lead', status: 'pass' }))); req.emit('end'); return done; } };
+  };
+  const [a, b] = [start('requests.approve'), start('requests.new-button')];
+  assert.deepEqual([await a.finish(), await b.finish()], [200, 200]);
+  const saved = JSON.parse(fs.readFileSync(path.join(root, 'results.json'), 'utf8'));
+  assert.deepEqual(Object.keys(saved).sort(), ['requests.approve', 'requests.new-button']);
+});
+
+test('dev endpoint: refuses other host names (DNS rebinding) and a null origin', async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'xray-'));
+  fs.writeFileSync(path.join(root, 'checklist.md'), MD);
+  const rebound = await call(root, { headers: { host: 'evil.example:5173', origin: 'http://evil.example:5173' } });
+  assert.equal(rebound.status, 403);
+  assert.equal((await call(root, { headers: { origin: 'null' } })).status, 403);
+  for (const host of ['localhost:5173', '127.0.0.1:5173', '[::1]:5173']) {
+    assert.equal((await call(root, { headers: { host } })).status, 200, host);
+  }
+});

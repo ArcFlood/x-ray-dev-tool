@@ -6,7 +6,7 @@ export function parseChecklist(md) {
   const items = [];
   const errors = [];
   let route = null;
-  md.split('\n').forEach((line, i) => {
+  md.split(/\r?\n/).forEach((line, i) => {
     const heading = line.match(/^##\s+(\S+)/);
     if (heading) {
       route = heading[1];
@@ -24,7 +24,8 @@ export function parseChecklist(md) {
       errors.push(`${where}: gate "${gate}" must be perm:<key> or role:<role>, joined by |`);
     }
     const list = (key) =>
-      text.match(new RegExp(`\\b${key}:\\s*([a-z0-9_, ]+?)\\.`))?.[1].split(',').map((s) => s.trim()).filter(Boolean) ?? [];
+      // Ends at a period or the end of the line; role keys are lowercase, so 'Client' still means client.
+      text.match(new RegExp(`\\b${key}:\\s*([a-z0-9_, ]+?)\\s*(?:\\.|$)`, 'i'))?.[1].toLowerCase().split(',').map((s) => s.trim()).filter(Boolean) ?? [];
     items.push({ id, route, gate, show: list('show'), hide: list('hide'), text });
   });
   return { items, errors };
