@@ -32,7 +32,9 @@ import { xray } from '../xray/runtime/xray.js';
 - `gate`: what hides the element. `perm:<key>` or `role:<role>`, several joined by `|` (any one opens it). Omit when every signed-in person sees it. Copy it from the condition that renders the element.
 - `note`: optional hover text.
 
-Put the marker on the element the condition renders, not on a wrapper the condition does not control. For components that do not pass props to the DOM, wrap in a `<span {...xray(...)}>` or pass the props through.
+Mark **every** interactive element the app renders (buttons, links, inputs, selects, textareas, `role="button"`), gated or not, so the Unmarked layer finds nothing. An element everyone sees gets no `gate`. Repeated elements (one per row of a list) share one id, such as `requests.row-open`.
+
+Put the marker on the element the condition renders, not on a wrapper the condition does not control. A wrapper marker covers its element only when it holds exactly one; a marker on a nav or card covers none of the buttons inside. For components that do not pass props to the DOM, wrap in a `<span {...xray(...)}>` or pass the props through.
 
 ## Checklist format
 

@@ -9,6 +9,7 @@ import { gateOpen, expectVisible, rolesFor } from '../runtime/gate.js';
 import { handler, validate } from '../runtime/vite-plugin.js';
 import { findStale, summarize } from '../runtime/report.js';
 import { findLeaks } from '../runtime/check-build.js';
+import { markerOf } from '../runtime/index.js';
 
 const MD = `# Checklist
 ## /requests
@@ -139,4 +140,26 @@ test('build check finds leaked strings in text files only', () => {
   fs.writeFileSync(path.join(dir, 'assets', 'app.js'), 'fetch("/__xray/state")');
   fs.writeFileSync(path.join(dir, 'assets', 'app.js.map'), 'data-xray-id');
   assert.deepEqual(findLeaks(dir), [path.join('assets', 'app.js') + ': __xray']);
+});
+
+// Stub elements: just enough of the DOM for markerOf.
+const node = (id, kids = []) => {
+  const n = { id, kids, parent: null, dataset: id ? { xrayId: id } : {} };
+  kids.forEach((k) => (k.parent = n));
+  n.hasAttribute = () => !!n.id;
+  n.closest = () => { for (let p = n; p; p = p.parent) if (p.id) return p; return null; };
+  n.querySelectorAll = () => { const all = (x) => x.kids.flatMap((k) => [k, ...all(k)]); return all(n).filter((k) => !k.kids.length); };
+  return n;
+};
+
+test('markerOf: own marker, single-element wrapper, and a container that marks several', () => {
+  const own = node('a.save');
+  const inWrap = node(null);
+  node('a.wrap', [inWrap]);
+  const [b1, b2] = [node(null), node(null)];
+  node('a.nav', [b1, b2]);
+  assert.equal(markerOf(own)?.id, 'a.save');
+  assert.equal(markerOf(inWrap)?.id, 'a.wrap');
+  assert.equal(markerOf(b1), null);
+  assert.equal(markerOf(b2), null);
 });

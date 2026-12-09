@@ -6,6 +6,13 @@ import { buildLevels, buildCards, expectText, routeHref, cleanText, reportText }
 
 const LAYERS = ['perms', 'checklist', 'unmarked']; // outlines on the page; network is a page of the panel
 const INTERACTIVE = 'button, a[href], input:not([type=hidden]), select, textarea, [role=button]';
+// The marker an interactive element answers to: its own, or a wrapper's when that wrapper holds only this element.
+// A marker on a container of several (a nav, a card) covers none of them, so each still needs its own.
+export const markerOf = (el) => {
+  if (el.hasAttribute('data-xray-id')) return el;
+  const wrap = el.closest('[data-xray-id]');
+  return wrap && wrap.querySelectorAll(INTERACTIVE).length === 1 ? wrap : null;
+};
 // 12-bit pixel palette: every color is #rgb (4 bits a channel), hard edges, no blur.
 const COLOR = { pass: '#0f8', fail: '#f24', unchecked: '#99b', stale: '#fb0', unmarked: '#c6f' };
 const RAINBOW = ['#f22', '#f80', '#fe0', '#8f0', '#0f8', '#0ef', '#08f', '#c4f'];
@@ -32,12 +39,13 @@ td { padding: 0 6px 2px 0; vertical-align: top; }
 .box span { position: absolute; left: -3px; bottom: 100%; max-width: 320px; padding: 1px 5px;
   font: 700 11px/1.5 ui-monospace, Menlo, monospace; text-transform: uppercase; letter-spacing: .06em; color: #001;
   white-space: nowrap; overflow: hidden; text-overflow: ellipsis; box-shadow: 2px 2px 0 #001; }
-.panel { position: fixed; right: 12px; bottom: 12px; width: 360px; max-height: 70vh; overflow: auto; z-index: 2147483647;
+/* Never narrower than 280px: below that the rows stop fitting. Fills a smaller window instead of overflowing it. */
+.panel { position: fixed; right: 12px; bottom: 12px; width: min(360px, calc(100vw - 24px)); min-width: 280px; max-height: max(200px, 70vh); overflow: auto; overflow-wrap: anywhere; box-sizing: border-box; z-index: 2147483647;
   font: 12px/1.5 ui-monospace, Menlo, monospace; color: #eef; color-scheme: dark;
   background: repeating-linear-gradient(0deg, #0000 0 2px, #0004 2px 3px), #113;
   border: 4px solid; border-image: linear-gradient(90deg, ${R}) 1;
   box-shadow: 6px 6px 0 #001; scrollbar-color: #c4f #113; }
-.panel.closed { width: auto; overflow: visible; }
+.panel.closed { width: auto; min-width: 0; overflow: visible; }
 .panel > * { padding: 7px 12px; border-top: 2px solid #226; margin: 0; }
 .panel > :first-child { border-top: 0; display: flex; gap: 8px; align-items: center;
   background: #001 linear-gradient(90deg, ${R}) bottom / 64px 3px repeat-x; }
@@ -88,8 +96,9 @@ input::placeholder { color: #aac; }
 input[type=checkbox] { accent-color: #f0f; box-shadow: none; }
 option, optgroup { background: #113; color: #eef; }
 label { margin-right: 8px; white-space: nowrap; }
+label select { display: block; margin-top: 2px; max-width: 100%; }
 .layers { display: flex; flex-wrap: wrap; gap: 4px; }
-.layers button { flex: 1; white-space: nowrap; }
+.layers button { flex: 1 0 auto; white-space: nowrap; } /* wraps to a second row before any label is cut */
 .bad { color: #001; background: ${COLOR.fail}; padding: 0 4px; }
 .start { text-align: center; }
 .bar { display: flex; justify-content: space-between; align-items: center; margin-bottom: 6px; }
@@ -129,6 +138,16 @@ export async function mount(adapter) {
     problem: '',
   };
   const shown = (layer) => s.on.all && s.on[layer];
+  // What the checklist is missing on this page: interactive elements with no marker on or around them, and markers
+  // whose id has no checklist item. After /xray-init this should be empty.
+  const gaps = () => {
+    const ids = new Set(s.items.map((i) => i.id));
+    const seen = (el) => { const r = el.getBoundingClientRect(); return r.width || r.height; };
+    return [
+      ...[...document.querySelectorAll(INTERACTIVE)].filter((el) => seen(el) && !markerOf(el)).map((el) => ({ el, label: 'unmarked' })),
+      ...[...document.querySelectorAll('[data-xray-id]')].filter((el) => seen(el) && !ids.has(el.dataset.xrayId)).map((el) => ({ el, label: `${el.dataset.xrayId}: not in checklist` })),
+    ];
+  };
   const save = () => localStorage.setItem(STORE, JSON.stringify(s.on));
   const saveRun = () => (s.run ? localStorage.setItem(RUN_STORE, JSON.stringify(s.run)) : localStorage.removeItem(RUN_STORE));
   const card = () => (s.run && !s.run.picking ? s.run.cards[s.run.i] : null);
@@ -245,11 +264,7 @@ export async function mount(adapter) {
       if (labels.length || focus) box(r, color ?? '#fff', labels.join(' · ') || id, false, focus);
     }
     if (shown('unmarked')) {
-      for (const el of document.querySelectorAll(INTERACTIVE)) {
-        if (el.hasAttribute('data-xray-id')) continue;
-        const r = el.getBoundingClientRect();
-        if (r.width || r.height) box(r, COLOR.unmarked, 'unmarked', true);
-      }
+      for (const g of gaps()) box(g.el.getBoundingClientRect(), COLOR.unmarked, g.label, true);
     }
   }
 
@@ -325,6 +340,7 @@ export async function mount(adapter) {
     const here = s.items.filter((i) => present.has(i.id) || (i.route && routeMatches(i.route, s.path)));
     const u = s.user;
     const failed = s.calls.filter((c) => c.status >= 400 || c.status === 'error').length;
+    const loose = gaps().length;
     const rows = here.map((i) => {
       const st = statusOf(i.id);
       const expected = u ? expectVisible(i, u) : null;
@@ -358,7 +374,7 @@ export async function mount(adapter) {
     return `
       <div><span class="title" data-text="X-RAY" role="heading" aria-level="2" aria-label="X-ray">${[...'X-RAY'].map((c, n) => `<i aria-hidden="true" style="animation-delay:calc(var(--c, 0s) - ${n * 0.2}s)">${c}</i>`).join('')}</span>
         <button data-act="page" data-page="menu" aria-pressed="${s.page === 'menu' || s.page === 'keys'}">Menu</button><button data-act="all" aria-pressed="true">Hide</button></div>
-      <div class="layers" role="group" aria-label="Show on the page">${LAYERS.map((l) => `<button data-act="layer" data-layer="${l}" aria-pressed="${!!s.on[l]}">${l}</button>`).join('')}<button data-act="page" data-page="network" aria-pressed="${s.page === 'network'}"${failed ? ` aria-label="network, ${failed} failed"` : ''}>network${failed ? ` <span class="bad">${failed}</span>` : ''}</button></div>
+      <div class="layers" role="group" aria-label="Show on the page">${LAYERS.map((l) => `<button data-act="layer" data-layer="${l}" aria-pressed="${!!s.on[l]}"${l === 'unmarked' && loose ? ` aria-label="unmarked, ${loose} missing from the checklist"` : ''}>${l}${l === 'unmarked' && loose ? ` <span class="bad">${loose}</span>` : ''}</button>`).join('')}<button data-act="page" data-page="network" aria-pressed="${s.page === 'network'}"${failed ? ` aria-label="network, ${failed} failed"` : ''}>network${failed ? ` <span class="bad">${failed}</span>` : ''}</button></div>
       ${s.problem ? `<p class="err" role="alert">${esc(s.problem)}</p>` : ''}
       ${s.errors.length ? `<ul class="err">${s.errors.map((e) => `<li>${esc(e)}</li>`).join('')}</ul>` : ''}
       ${(pages[s.page] ?? main)()}`;
@@ -633,10 +649,15 @@ export async function mount(adapter) {
   // right or bottom it stays anchored there as the panel or window changes size. The spot is kept between visits.
   const POS = 'xray-pos';
   const SNAP = 24;
-  const dock = (p) => Object.assign(panel.style, {
-    left: p.x === 'right' ? 'auto' : `${p.x}px`, right: p.x === 'right' ? '0' : 'auto',
-    top: p.y === 'bottom' ? 'auto' : `${p.y}px`, bottom: p.y === 'bottom' ? '0' : 'auto',
-  });
+  // A saved spot is clamped to the window, so a smaller window never hides the panel.
+  const dock = (p) => {
+    const { width, height } = panel.getBoundingClientRect();
+    const fit = (v, max) => `${Math.max(0, Math.min(v, max))}px`;
+    Object.assign(panel.style, {
+      left: p.x === 'right' ? 'auto' : fit(p.x, innerWidth - width), right: p.x === 'right' ? '0' : 'auto',
+      top: p.y === 'bottom' ? 'auto' : fit(p.y, innerHeight - height), bottom: p.y === 'bottom' ? '0' : 'auto',
+    });
+  };
   const snap = (x, y) => {
     const { width, height } = panel.getBoundingClientRect();
     const [maxX, maxY] = [innerWidth - width, innerHeight - height];
@@ -647,6 +668,10 @@ export async function mount(adapter) {
   };
   const savedPos = JSON.parse(localStorage.getItem(POS) ?? 'null');
   if (savedPos) dock(savedPos);
+  addEventListener('resize', () => {
+    const p = JSON.parse(localStorage.getItem(POS) ?? 'null');
+    if (p) dock(p);
+  });
   panel.addEventListener('pointerdown', (e) => {
     if (e.button !== 0 || !panel.firstElementChild?.contains(e.target) || e.target.closest('button, input, select')) return;
     const r = panel.getBoundingClientRect();
