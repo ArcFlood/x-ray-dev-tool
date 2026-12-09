@@ -1,0 +1,10 @@
+{
+  "name": "x-ray-dev-tool",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Dev-only overlay that shows who can see each element, what the page calls, and what has been checked per role.",
+  "type": "module",
+  "license": "MIT",
+  "engines": { "node": ">=20.12" },
+  "scripts": { "test": "node --test" }
+}

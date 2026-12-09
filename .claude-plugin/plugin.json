@@ -1,0 +1,8 @@
+{
+  "name": "x-ray-vision",
+  "version": "0.1.0",
+  "description": "Dev-only overlay: who can see each element, what each page calls, and what has been checked per role.",
+  "author": { "name": "Noah Powell" },
+  "repository": "https://github.com/ArcFlood/x-ray-dev-tool",
+  "license": "MIT"
+}
