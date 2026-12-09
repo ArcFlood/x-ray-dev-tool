@@ -1,5 +1,7 @@
 # x-ray-dev-tool
 
+<p align="center"><img src="docs/title.svg" alt="X-ray" width="360"></p>
+
 A dev-only overlay for web apps with roles and permissions. On the running app it shows:
 
 - **perms**: which permission or role each marked element needs, and which roles that opens for
