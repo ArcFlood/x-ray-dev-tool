@@ -215,7 +215,7 @@ export async function mount(adapter) {
 
   const statusOf = (id) => {
     const r = s.user && s.results[id]?.[String(s.user.id)];
-    if (!r) return 'unchecked';
+    if (r?.status !== 'pass' && r?.status !== 'fail') return 'unchecked'; // results.json is committed: show only known values
     return r.status === 'pass' && s.stale.includes(`${id}|${s.user.id}`) ? 'stale' : r.status;
   };
   const hue = (text) => [...text].reduce((h, c) => (h * 31 + c.charCodeAt(0)) % 360, 7);
@@ -400,9 +400,11 @@ export async function mount(adapter) {
     title?.style.setProperty('--t', `${(beat - performance.now()) / 1000}s`);
     if (scanStart) title?.style.setProperty('--s', `${(scanStart - performance.now()) / 1000}s`); // a rebuild mid-scan keeps the title sweep in step
     if (focusKey) [...panel.querySelectorAll('button, input, select')].find((el) => JSON.stringify(el.dataset) === focusKey)?.focus();
+    afterDraw(); // the panel's size just changed; keep it inside the window
   }
 
   let queued = false;
+  let afterDraw = () => {}; // set to redock once the drag code below has run
   let scrolledTo = '';
   function schedule() {
     if (queued) return;
@@ -674,6 +676,7 @@ export async function mount(adapter) {
   const savedPos = () => JSON.parse(localStorage.getItem(POS) ?? 'null');
   const redock = () => { const p = savedPos(); if (p) dock(p); };
   redock();
+  afterDraw = redock;
   addEventListener('resize', redock);
   panel.addEventListener('pointerdown', (e) => {
     if (e.button !== 0 || !panel.firstElementChild?.contains(e.target) || e.target.closest('button, input, select')) return;

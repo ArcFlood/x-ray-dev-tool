@@ -64,7 +64,7 @@ Run your dev server and press **Alt+X**. **Alt+1** to **Alt+4** toggle each laye
    - [requests.approve] gate: perm:coordinate_events. hide: client. API rejects others with 403.
    ```
 
-7. CI, after the build: `node xray/runtime/check-build.js dist` fails if any X-ray string reached the build.
+7. CI, after the build: `node xray/runtime/check-build.js dist` fails if any X-ray string reached the build, or if `dist` has nothing to scan.
 
 ## Using it
 
@@ -79,7 +79,8 @@ Run your dev server and press **Alt+X**. **Alt+1** to **Alt+4** toggle each laye
 
 - The overlay loads only behind `import.meta.env.DEV`; `xray()` returns `{}` in builds.
 - `/__xray/*` exists only in the Vite dev server. It answers only requests from the same machine addressed to `localhost`, `127.0.0.1` or `[::1]`, and refuses other sites' pages (including DNS rebinding).
-- `results.json` holds seeded person ids, roles, statuses and your notes. Nothing is sent anywhere else.
+- `results.json` holds seeded person ids, roles, statuses and your notes. X-ray sends nothing anywhere, except **File bug**, which hands the report text to your adapter's `fileBug` (your app's own bug system). The report lists failed calls by method, path and status, with query strings.
+- The backend sign-in your adapter calls (`/api/dev/login` above) lets anyone become anyone. Register it only in development, and test that it is gone in production: `check-build.js` scans the web build, not the backend.
 
 ## License
 
