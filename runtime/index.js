@@ -129,6 +129,11 @@ export async function mount(adapter) {
     problem: '',
   };
   const shown = (layer) => s.on.all && s.on[layer];
+  // Visible interactive elements with no marker on them or around them. After /xray-init this should be empty.
+  const unmarkedEls = () => [...document.querySelectorAll(INTERACTIVE)].filter((el) => {
+    const r = el.getBoundingClientRect();
+    return (r.width || r.height) && !el.closest('[data-xray-id]');
+  });
   const save = () => localStorage.setItem(STORE, JSON.stringify(s.on));
   const saveRun = () => (s.run ? localStorage.setItem(RUN_STORE, JSON.stringify(s.run)) : localStorage.removeItem(RUN_STORE));
   const card = () => (s.run && !s.run.picking ? s.run.cards[s.run.i] : null);
@@ -245,11 +250,7 @@ export async function mount(adapter) {
       if (labels.length || focus) box(r, color ?? '#fff', labels.join(' · ') || id, false, focus);
     }
     if (shown('unmarked')) {
-      for (const el of document.querySelectorAll(INTERACTIVE)) {
-        if (el.hasAttribute('data-xray-id')) continue;
-        const r = el.getBoundingClientRect();
-        if (r.width || r.height) box(r, COLOR.unmarked, 'unmarked', true);
-      }
+      for (const el of unmarkedEls()) box(el.getBoundingClientRect(), COLOR.unmarked, 'unmarked', true);
     }
   }
 
@@ -325,6 +326,7 @@ export async function mount(adapter) {
     const here = s.items.filter((i) => present.has(i.id) || (i.route && routeMatches(i.route, s.path)));
     const u = s.user;
     const failed = s.calls.filter((c) => c.status >= 400 || c.status === 'error').length;
+    const loose = unmarkedEls().length;
     const rows = here.map((i) => {
       const st = statusOf(i.id);
       const expected = u ? expectVisible(i, u) : null;
@@ -358,7 +360,7 @@ export async function mount(adapter) {
     return `
       <div><span class="title" data-text="X-RAY" role="heading" aria-level="2" aria-label="X-ray">${[...'X-RAY'].map((c, n) => `<i aria-hidden="true" style="animation-delay:calc(var(--c, 0s) - ${n * 0.2}s)">${c}</i>`).join('')}</span>
         <button data-act="page" data-page="menu" aria-pressed="${s.page === 'menu' || s.page === 'keys'}">Menu</button><button data-act="all" aria-pressed="true">Hide</button></div>
-      <div class="layers" role="group" aria-label="Show on the page">${LAYERS.map((l) => `<button data-act="layer" data-layer="${l}" aria-pressed="${!!s.on[l]}">${l}</button>`).join('')}<button data-act="page" data-page="network" aria-pressed="${s.page === 'network'}"${failed ? ` aria-label="network, ${failed} failed"` : ''}>network${failed ? ` <span class="bad">${failed}</span>` : ''}</button></div>
+      <div class="layers" role="group" aria-label="Show on the page">${LAYERS.map((l) => `<button data-act="layer" data-layer="${l}" aria-pressed="${!!s.on[l]}"${l === 'unmarked' && loose ? ` aria-label="unmarked, ${loose} on this page"` : ''}>${l}${l === 'unmarked' && loose ? ` <span class="bad">${loose}</span>` : ''}</button>`).join('')}<button data-act="page" data-page="network" aria-pressed="${s.page === 'network'}"${failed ? ` aria-label="network, ${failed} failed"` : ''}>network${failed ? ` <span class="bad">${failed}</span>` : ''}</button></div>
       ${s.problem ? `<p class="err" role="alert">${esc(s.problem)}</p>` : ''}
       ${s.errors.length ? `<ul class="err">${s.errors.map((e) => `<li>${esc(e)}</li>`).join('')}</ul>` : ''}
       ${(pages[s.page] ?? main)()}`;

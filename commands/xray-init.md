@@ -17,6 +17,6 @@ Load the `x-ray` skill first. Then set up X-ray in this project:
 5. Add `xrayPlugin()` from `./xray/runtime/vite-plugin.js` to the Vite `plugins`.
 6. In the app entry, after the app mounts:
    `if (import.meta.env.DEV) Promise.all([import('../xray/adapter.js'), import('../xray/runtime/index.js')]).then(([a, m]) => m.mount(a));` (fix the paths).
-7. Create `xray/checklist.md` with one `## <route>` heading per route in the router and no items yet.
+7. Create `xray/checklist.md` with one `## <route>` heading per route in the router, then do every step of `/xray-scan` over the whole app, so every interactive element is marked and listed.
 8. Add a CI step after the production build: `node <path>/xray/runtime/check-build.js <build dir>`.
 9. Build once and run the check to prove nothing leaks. Report what you changed and how to open the overlay (run the dev server, then Alt+X).
