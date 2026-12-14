@@ -2,7 +2,7 @@
 import { expectVisible, rolesFor } from './gate.js';
 import { routeMatches } from './checklist.js';
 import { ACTIONS, comboOf, keyLabel, bindings, actionFor } from './keys.js';
-import { buildLevels, buildCards, expectText, routeHref, cleanText, reportText, verdict, tallyRun } from './run.js';
+import { buildLevels, buildCards, expectText, routeHref, cleanText, reportText, verdict, tallyRun, runStep, validRun } from './run.js';
 
 const LAYERS = ['perms', 'checklist', 'unmarked']; // outlines on the page; network is a page of the panel
 const INTERACTIVE = 'button, a[href], input:not([type=hidden]), select, textarea, [role=button]';
@@ -109,7 +109,8 @@ label select { display: block; margin-top: 2px; max-width: 100%; }
 .primary { width: 100%; font-size: 15px; padding: 8px; margin-bottom: 4px; color: #001; background: ${COLOR.pass};
   box-shadow: inset -3px -3px 0 #084, inset 3px 3px 0 #afc; }
 .primary:hover { background: #4fa; }
-/* Motion off for people who ask; blinking never runs past a few seconds (WCAG 2.2.2). */
+/* Motion off for people who ask; in a run the blinking stops with Pause (WCAG 2.2.2). */
+.sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 @media (prefers-reduced-motion: reduce) { *, ::before, ::after { animation: none !important; } }
 code { font: 700 11px ui-monospace, Menlo, monospace; color: #0ef; }
 @media (prefers-reduced-motion: reduce) { *, *::before, *::after { animation: none !important; } .title::before, .title::after { display: none; } }
@@ -119,10 +120,11 @@ export async function mount(adapter) {
   const realFetch = window.fetch.bind(window);
   const host = document.createElement('div');
   const root = host.attachShadow({ mode: 'open' });
-  root.innerHTML = `<style>${STYLE}</style><div class="boxes" aria-hidden="true"></div><div class="scan" aria-hidden="true" hidden><div class="bones"></div><div class="beam"></div></div><section class="panel" aria-label="X-ray"></section>`;
+  root.innerHTML = `<style>${STYLE}</style><div class="boxes" aria-hidden="true"></div><div class="scan" aria-hidden="true" hidden><div class="bones"></div><div class="beam"></div></div><section class="panel" aria-label="X-ray"></section><div class="sr" role="status"></div>`;
   document.body.append(host);
   const boxes = root.querySelector('.boxes');
   const panel = root.querySelector('.panel');
+  const status = root.querySelector('[role=status]'); // outside the panel: a live region rebuilt with its text is not announced
 
   const saved = JSON.parse(localStorage.getItem(STORE) ?? 'null');
   if (saved && 'gates' in saved) saved.perms ??= saved.gates; // layer was called gates
@@ -138,7 +140,7 @@ export async function mount(adapter) {
     path: location.pathname,
     // { picking, roles, levels, cards, i, marks, done, paused } while a check run is on; a run saved by an older version is dropped.
     // marks: this card's rows, { status: pass | fail | needs, note }. done: the marks each card was left with, by card index.
-    run: [JSON.parse(localStorage.getItem(RUN_STORE) ?? 'null')].find((r) => r?.cards && r.done) ?? null,
+    run: [JSON.parse(localStorage.getItem(RUN_STORE) ?? 'null')].find((r) => validRun(r, { has: () => true })) ?? null, // checked against the checklist once it loads
     problem: '',
   };
   const shown = (layer) => s.on.all && s.on[layer];
@@ -161,9 +163,11 @@ export async function mount(adapter) {
   const card = () => (s.run && !s.run.picking ? s.run.cards[s.run.i] : null);
   const standIn = (c) => s.run.levels[c.level].person;
   const signedInFor = (c) => String(s.user?.id) === String(standIn(c).id);
-  // A row still to do: no mark yet, or one the automatic run left for a person, while a person is driving (paused).
   // The automatic run is working: never with the overlay hidden, where nobody could watch it sign in and change pages.
-  const running = () => s.on.all && !!card() && !s.run.paused;
+  let ready = false; // the stored run has been checked against the checklist
+  let leaving = false; // a page change is under way; this document must not judge the next card
+  const running = () => ready && !leaving && s.on.all && !!card() && !s.run.paused;
+  // A row still to do: no mark yet, or one the automatic run left for a person, while a person is driving (paused).
   const open = (id) => { const m = s.run.marks[id]; return !m || (m.status === 'needs' && !!s.run.paused); };
   // Unmarked rows of the current card, once signed in as its stand-in on its page: their boxes flash.
   // The run already took the tester to this card's page but they're elsewhere: the app sent this level away.
@@ -305,7 +309,7 @@ export async function mount(adapter) {
     const lvl = run.levels[c.level];
     const head = `<h2>Run · card ${run.i + 1} of ${run.cards.length}</h2>
       <div class="muted">level ${c.level + 1} of ${run.levels.length}: <b>${esc(lvl.roles.join(' + '))}</b> as ${esc(lvl.person.name)} · <code>${esc(c.route ?? '*')}</code></div>
-      <div class="muted" role="status">${run.paused ? 'Paused. Mark the rows yourself, or resume.' : 'Checking by itself…'}</div>`;
+      <div class="muted">${run.paused ? 'Paused. Mark the rows yourself, or resume.' : 'Checking by itself…'}</div>`;
     let body;
     if (!signedInFor(c)) body = `<p><button data-act="run-signin">Sign in as ${esc(lvl.person.name)}</button></p>`;
     else if (c.route && !routeMatches(c.route, s.path) && !bounced(c)) {
@@ -315,7 +319,7 @@ export async function mount(adapter) {
       body = `${bounced(c) ? `<p class="muted">Redirected to <code>${esc(s.path)}</code></p>` : ''}${listHtml(c.rows.map((row) => {
         const m = run.marks[row.id]?.status;
         const lost = row.expect && !present.has(row.id) && !bounced(c);
-        return fold(`r:${run.i}:${row.id}`, !open(row.id), `<span class="run-row">${esc(cleanText(row.text))}</span>${m ? ` <span style="color:${COLOR[m]}">${m === 'needs' ? 'needs you' : m}</span>` : ''}`, `
+        return fold(`r:${run.i}:${row.id}`, !open(row.id), `<span class="run-row">${esc(cleanText(row.text))}</span>${m ? ` <span style="color:${COLOR[m] ?? COLOR.unchecked}">${m === 'needs' ? 'needs you' : esc(m)}</span>` : ''}`, `
           <div><span class="badge" style="background:${row.expect ? COLOR.pass : COLOR.unchecked}">${row.expect ? 'SHOWS' : 'HIDDEN'}</span>${esc(expectText(row.expect, lvl.roles.join(' + ')))}</div>
           ${lost ? '<div class="muted">Not found on page</div>' : ''}
           <div class="muted">${row.rule ? `${esc(row.rule)} · ` : ''}<code>${esc(row.id)}</code></div>
@@ -409,7 +413,10 @@ export async function mount(adapter) {
     title?.style.setProperty('--c', `${-performance.now() / 1000}s`);
     title?.style.setProperty('--t', `${(beat - performance.now()) / 1000}s`);
     if (scanStart) title?.style.setProperty('--s', `${(scanStart - performance.now()) / 1000}s`); // a rebuild mid-scan keeps the title sweep in step
-    if (focusKey) [...panel.querySelectorAll('button, input, select')].find((el) => JSON.stringify(el.dataset) === focusKey)?.focus();
+    // The run rebuilds the panel by itself; when the focused control is gone, focus stays in the panel.
+    if (focusKey) ([...panel.querySelectorAll('button, input, select')].find((el) => JSON.stringify(el.dataset) === focusKey) ?? panel.querySelector('[data-act="run-pause"], [data-act="run-copy"]'))?.focus();
+    const say = !s.run || s.run.picking ? '' : !card() ? 'Run done' : s.run.paused ? 'Run paused' : 'Run checking by itself';
+    if (status.textContent !== say) status.textContent = say;
     afterDraw(); // the panel's size just changed; keep it inside the window
   }
 
@@ -429,7 +436,7 @@ export async function mount(adapter) {
       if (first && scrolledTo !== `${s.run.i}:${first}`) {
         const el = document.querySelector(`[data-xray-id="${CSS.escape(first)}"]`);
         if (el) {
-          el.scrollIntoView({ block: 'center' });
+          el.scrollIntoView({ block: 'center', behavior: 'instant' }); // a page with smooth scrolling would animate every row
           scrolledTo = `${s.run.i}:${first}`;
         }
       }
@@ -500,7 +507,8 @@ export async function mount(adapter) {
   function leave(to) {
     const run = s.run;
     run.done[run.i] = run.marks;
-    Object.assign(run, { i: run.back ? run.cards.length : to, marks: {}, moved: null, back: false });
+    const next = run.back ? run.cards.length : to;
+    Object.assign(run, { i: next, marks: run.done[next] ?? {}, moved: null, back: false }); // a card seen before keeps its marks
   }
 
   // The automatic run. Every ROW_MS it judges the top unmarked row of the current card (the one flashing) and saves the
@@ -509,44 +517,51 @@ export async function mount(adapter) {
   let busy = false;
   let lastChange = performance.now(); // the app's last DOM change
   let seen = { i: -1 };
+  // Calls the app makes through XMLHttpRequest (axios and others): the page is not still while one is open.
+  let xhrs = 0;
+  const xhrSend = XMLHttpRequest.prototype.send;
+  XMLHttpRequest.prototype.send = function (...args) {
+    const r = xhrSend.apply(this, args);
+    xhrs++;
+    this.addEventListener('loadend', () => xhrs--, { once: true });
+    return r;
+  };
   async function tick() {
     timer = 0;
-    if (busy || !running()) return;
+    if (busy || !running() || root.activeElement?.matches('input[data-note]')) return; // never under someone typing a note
     const run = s.run;
     const c = card();
     if (!signedInFor(c)) return;
     const i = run.i;
-    const off = c.route && !routeMatches(c.route, s.path);
-    if (off && !bounced(c) && routeHref(c.route)) return goNext(); // not on the card's page yet
+    const step = runStep({ rows: c.rows, marks: run.marks, off: !!c.route && !routeMatches(c.route, s.path), href: routeHref(c.route), bounced: !!bounced(c) });
+    if (step.go) return goNext();
     const now = performance.now();
-    if (seen.i !== i) seen = { i, at: now, still: false };
+    if (seen.i !== i) seen = { i, at: now, still: false, capped: false };
     if (!seen.still) {
       // Late-loading buttons must not be judged missing, nor a late leak judged hidden.
-      const still = now - lastChange >= SETTLE_MS && !s.calls.some((x) => x.status === '…');
-      if (!still && now - seen.at < SETTLE_MAX) return void (timer = setTimeout(tick, 100));
+      const still = now - lastChange >= SETTLE_MS && !xhrs && !s.calls.some((x) => x.status === '…');
+      seen.capped = !still && now - seen.at >= SETTLE_MAX;
+      if (!still && !seen.capped) return void (timer = setTimeout(tick, 100));
       seen.still = true;
     }
-    const todo = c.rows.filter((row) => !run.marks[row.id]);
-    if (off) for (const row of todo) run.marks[row.id] = { status: 'needs' }; // redirected away, or a /x/:id page nobody opened
-    else if (todo.length) {
-      const row = todo[0];
-      const found = [...document.querySelectorAll(`[data-xray-id="${CSS.escape(row.id)}"]`)].some((el) => el.getClientRects().length);
-      const v = verdict({ expect: row.expect, found });
+    for (const id of step.needs ?? []) run.marks[id] = { status: 'needs' };
+    if (step.judge) {
+      const row = step.judge;
+      // A wrapper with display: contents has no box of its own; its children do.
+      const found = [...document.querySelectorAll(`[data-xray-id="${CSS.escape(row.id)}"]`)].some((el) => el.getClientRects().length || [...el.querySelectorAll('*')].some((d) => d.getClientRects().length));
+      // The page never went still: "not on the page" may only mean "not yet", so nothing passes as hidden.
+      const v = seen.capped && !found ? null : verdict({ expect: row.expect, found });
       const note = v === 'fail' ? `auto: shows for ${run.levels[c.level].roles.join(' + ')}, should be hidden` : `auto: ${found ? 'on the page' : 'not on the page'}`;
       if (v) {
         busy = true;
         await mark(row.id, v, note).catch((e) => (s.problem = `Could not save: ${e.message}`));
         busy = false;
         if (s.run !== run || run.i !== i) return; // stopped or moved on meanwhile
-        if (s.problem) {
-          run.paused = true; // not saved: stop here and say so
-          saveRun();
-          return schedule();
-        }
-      }
-      run.marks[row.id] ??= v ? { status: v, note } : { status: 'needs' }; // a person's mark wins
+        if (s.problem) run.paused = true; // not saved: stop here and say so
+        else run.marks[row.id] ??= { status: v, note }; // a person's mark wins
+      } else run.marks[row.id] = { status: 'needs' };
     }
-    if (c.rows.every((row) => run.marks[row.id])) {
+    if (!run.paused && c.rows.every((row) => run.marks[row.id])) {
       leave(i + 1);
       saveRun();
       return goNext();
@@ -563,7 +578,10 @@ export async function mount(adapter) {
     if (target < 0) return;
     const to = run.cards.findIndex((c) => c.level >= target);
     if (dir < 0 && to === -1) return;
-    if (dir < 0) Object.assign(run, { i: to, marks: run.done[to] ?? {}, moved: null, paused: true }); // going back is a person's move
+    if (dir < 0) {
+      if (card()) run.done[run.i] = run.marks;
+      Object.assign(run, { i: to, marks: run.done[to] ?? {}, moved: null, paused: true }); // going back is a person's move
+    }
     else leave(to === -1 ? run.cards.length : to);
     saveRun();
     goNext();
@@ -579,6 +597,7 @@ export async function mount(adapter) {
     if (signedInFor(c) && !href) return schedule();
     run.moved = run.i;
     saveRun();
+    leaving = true;
     if (!signedInFor(c)) return signIn(standIn(c).id, href ?? location.href);
     location.assign(href);
   }
@@ -588,6 +607,7 @@ export async function mount(adapter) {
       await adapter.signInAs(id);
       location.assign(href);
     } catch (err) {
+      leaving = false;
       s.problem = `Sign-in failed: ${err.message}`;
       schedule();
     }
@@ -630,6 +650,7 @@ export async function mount(adapter) {
       // adapter.roles lists the most access first; a run climbs from the least.
       const roles = [...(adapter.roles ?? [])].reverse().filter((role) => run.roles.includes(role));
       const levels = buildLevels({ items: s.items, roles, roleDefaults: adapter.roleDefaults ?? {}, people: s.people });
+      seen = { i: -1 }; // a new run waits for the page again
       Object.assign(run, { picking: false, levels, cards: buildCards({ items: s.items, levels, results: s.results, stale: s.stale }) });
       saveRun();
       return goNext();
@@ -654,8 +675,10 @@ export async function mount(adapter) {
     }
     if (act === 'run-mark') {
       const note = panel.querySelector(`input[data-note="${CSS.escape(t.dataset.id)}"]`)?.value ?? '';
-      await mark(t.dataset.id, t.dataset.status);
-      if (s.problem) return schedule(); // not saved: stay here
+      const i = run.i;
+      busy = true; // the automatic run must not judge this row while a person's mark is being saved
+      await mark(t.dataset.id, t.dataset.status).finally(() => (busy = false));
+      if (s.run !== run || run.i !== i || s.problem) return schedule(); // stopped, moved on, or not saved: nothing to add
       run.marks[t.dataset.id] = { status: t.dataset.status, note };
       if (c.rows.every((row) => !open(row.id))) {
         leave(run.i + 1); // card done: on to the next one
@@ -835,6 +858,11 @@ export async function mount(adapter) {
     Promise.resolve(adapter.listPeople()).then((p) => (s.people = p)),
   ].map((p) => p.catch((e) => problems.push(e.message))));
   s.problem = problems.join(' ');
+  if (s.run && !validRun(s.run, new Set(s.items.map((x) => x.id)))) {
+    s.run = null; // left by another checklist
+    saveRun();
+  }
+  ready = true;
   schedule();
   if (s.on.all) requestAnimationFrame(scan);
 }

@@ -36,6 +36,14 @@ See [SPEC-check-run-by-level.md](SPEC-check-run-by-level.md). One card per level
 7. **Results.** Automatic marks save through the same `/__xray/results` endpoint, under the level's stand-in person, with a note that starts `auto:`. The format does not change.
 8. **End.** The summary gains one count and one list: **needs you**, with each row's level and page. Clicking a row opens its card in the manual run (signs in and navigates as today). **Copy as text** and **File bug** include the list.
 
+## Changes after review
+
+- **Page still busy at the 5 s cap:** rows that would pass as "hidden, not found" go to needs you instead. "Not found" may only mean "not yet".
+- **Open XHR calls** count as the page not being still, as open fetch calls do.
+- **Marks are kept per card.** Going back a level and resuming never re-judges a row a person or the run already marked.
+- **A stored run is dropped on load** unless every row id is in the current checklist, because a resumed run now acts without a click.
+- **The run waits while a note is being typed.**
+
 ## What it does not check
 
 Only whether the element shows. "Pass if it's there **and works**" stays a human check: X-ray does not click buttons or submit forms, because that would change data in the app. An automatic pass means "visibility is right for this level".
