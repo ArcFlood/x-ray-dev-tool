@@ -514,25 +514,39 @@ export async function mount(adapter) {
   // The automatic run. Every ROW_MS it judges the top unmarked row of the current card (the one flashing) and saves the
   // verdict. A row it can't judge is marked 'needs' for a person, and it moves on.
   let timer = 0;
-  let busy = false;
+  let busy = 0; // saves under way, the run's and a person's: a count, so one ending does not free the other
   let lastChange = performance.now(); // the app's last DOM change
   let seen = { i: -1 };
   // Calls the app makes through XMLHttpRequest (axios and others): the page is not still while one is open.
   let xhrs = 0;
   const xhrSend = XMLHttpRequest.prototype.send;
   XMLHttpRequest.prototype.send = function (...args) {
-    const r = xhrSend.apply(this, args);
+    // Counted before send: a synchronous call ends inside it.
+    const done = () => xhrs--;
     xhrs++;
-    this.addEventListener('loadend', () => xhrs--, { once: true });
-    return r;
+    this.addEventListener('loadend', done, { once: true });
+    try {
+      return xhrSend.apply(this, args);
+    } catch (e) {
+      this.removeEventListener('loadend', done);
+      done();
+      throw e;
+    }
   };
   async function tick() {
     timer = 0;
     if (busy || !running() || root.activeElement?.matches('input[data-note]')) return; // never under someone typing a note
     const run = s.run;
     const c = card();
-    if (!signedInFor(c)) return;
     const i = run.i;
+    if (!signedInFor(c)) {
+      if (run.moved !== i) return goNext();
+      // The run already signed in for this card and it did not take: stop and say so.
+      run.paused = true;
+      s.problem = `Not signed in as ${standIn(c).name}. Sign in, then resume.`;
+      saveRun();
+      return schedule();
+    }
     const step = runStep({ rows: c.rows, marks: run.marks, off: !!c.route && !routeMatches(c.route, s.path), href: routeHref(c.route), bounced: !!bounced(c) });
     if (step.go) return goNext();
     const now = performance.now();
@@ -548,14 +562,16 @@ export async function mount(adapter) {
     if (step.judge) {
       const row = step.judge;
       // A wrapper with display: contents has no box of its own; its children do.
-      const found = [...document.querySelectorAll(`[data-xray-id="${CSS.escape(row.id)}"]`)].some((el) => el.getClientRects().length || [...el.querySelectorAll('*')].some((d) => d.getClientRects().length));
+      // On the page as the outlines see it: a box with a size, not visibility: hidden.
+      const visible = (el) => { const r = el.getBoundingClientRect(); return !!(r.width || r.height) && getComputedStyle(el).visibility !== 'hidden'; };
+      const found = [...document.querySelectorAll(`[data-xray-id="${CSS.escape(row.id)}"]`)].some((el) => visible(el) || [...el.querySelectorAll('*')].some(visible));
       // The page never went still: "not on the page" may only mean "not yet", so nothing passes as hidden.
       const v = seen.capped && !found ? null : verdict({ expect: row.expect, found });
       const note = v === 'fail' ? `auto: shows for ${run.levels[c.level].roles.join(' + ')}, should be hidden` : `auto: ${found ? 'on the page' : 'not on the page'}`;
       if (v) {
-        busy = true;
+        busy++;
         await mark(row.id, v, note).catch((e) => (s.problem = `Could not save: ${e.message}`));
-        busy = false;
+        busy--;
         if (s.run !== run || run.i !== i) return; // stopped or moved on meanwhile
         if (s.problem) run.paused = true; // not saved: stop here and say so
         else run.marks[row.id] ??= { status: v, note }; // a person's mark wins
@@ -676,8 +692,8 @@ export async function mount(adapter) {
     if (act === 'run-mark') {
       const note = panel.querySelector(`input[data-note="${CSS.escape(t.dataset.id)}"]`)?.value ?? '';
       const i = run.i;
-      busy = true; // the automatic run must not judge this row while a person's mark is being saved
-      await mark(t.dataset.id, t.dataset.status).finally(() => (busy = false));
+      busy++; // the automatic run must not judge this row while a person's mark is being saved
+      await mark(t.dataset.id, t.dataset.status).finally(() => busy--);
       if (s.run !== run || run.i !== i || s.problem) return schedule(); // stopped, moved on, or not saved: nothing to add
       run.marks[t.dataset.id] = { status: t.dataset.status, note };
       if (c.rows.every((row) => !open(row.id))) {
@@ -853,16 +869,19 @@ export async function mount(adapter) {
   await Promise.all([
     realFetch('/__xray/state')
       .then((r) => (r.ok ? r.json() : Promise.reject(new Error(`/__xray/state answered ${r.status}; is xrayPlugin() in vite.config?`))))
-      .then((st) => Object.assign(s, { items: st.items, errors: st.errors, results: st.results, stale: st.stale })),
+      .then((st) => Object.assign(s, { items: st.items, errors: st.errors, results: st.results, stale: st.stale, loaded: true })),
     Promise.resolve(adapter.currentUser()).then((u) => (s.user = u)),
     Promise.resolve(adapter.listPeople()).then((p) => (s.people = p)),
   ].map((p) => p.catch((e) => problems.push(e.message))));
   s.problem = problems.join(' ');
-  if (s.run && !validRun(s.run, new Set(s.items.map((x) => x.id)))) {
-    s.run = null; // left by another checklist
-    saveRun();
+  // No checklist (the state call failed): the run is kept and waits for a reload; it can't be checked or judged now.
+  if (s.loaded) {
+    if (s.run && !validRun(s.run, new Set(s.items.map((x) => x.id)))) {
+      s.run = null; // left by another checklist
+      saveRun();
+    }
+    ready = true;
   }
-  ready = true;
   schedule();
   if (s.on.all) requestAnimationFrame(scan);
 }

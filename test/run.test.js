@@ -134,7 +134,7 @@ test('run step: off the card\'s page it goes there once; redirected or a /x/:id 
 });
 
 test('a stored run is resumed only if it fits this checklist', () => {
-  const run = { i: 0, levels: [{}], cards: [{ level: 0, rows: [{ id: 'home.a' }] }], done: {} };
+  const run = { i: 0, levels: [{}], cards: [{ level: 0, rows: [{ id: 'home.a' }] }], marks: {}, done: {} };
   const ids = new Set(['home.a']);
   assert.equal(validRun(run, ids), true);
   assert.equal(validRun({ ...run, picking: true, cards: [] }, ids), true);
@@ -143,4 +143,6 @@ test('a stored run is resumed only if it fits this checklist', () => {
   assert.equal(validRun({ ...run, cards: [{ level: 3, rows: [] }] }, ids), false);
   assert.equal(validRun({ ...run, done: undefined }, ids), false); // saved by an older version
   assert.equal(validRun(null, ids), false);
+  assert.equal(validRun({ ...run, cards: [{ level: 0 }] }, ids), false); // no rows: must not throw
+  assert.equal(validRun({ ...run, marks: undefined }, ids), false);
 });

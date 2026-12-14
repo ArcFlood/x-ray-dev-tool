@@ -51,8 +51,8 @@ export function runStep({ rows, marks, off, href, bounced }) {
 
 // A run kept in localStorage is resumed only if it fits this checklist: it now acts by itself on page load, and another
 // project served on the same localhost port may have left one.
-export const validRun = (run, ids) => Number.isInteger(run?.i) && !!run.done && Array.isArray(run.levels) && Array.isArray(run.cards)
-  && run.cards.every((c) => Number.isInteger(c.level) && !!run.levels[c.level] && c.rows.every((row) => ids.has(row.id)));
+export const validRun = (run, ids) => Number.isInteger(run?.i) && !!run.done && !!run.marks && Array.isArray(run.levels) && Array.isArray(run.cards)
+  && run.cards.every((c) => Number.isInteger(c.level) && !!run.levels[c.level] && Array.isArray(c.rows) && c.rows.every((row) => ids.has(row.id)));
 
 // A run's counts, from the marks each card was left with. Rows never marked, and cards never reached, count as skipped.
 export function tallyRun({ cards, levels, done }) {
