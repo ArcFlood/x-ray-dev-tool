@@ -162,6 +162,8 @@ export async function mount(adapter) {
   const standIn = (c) => s.run.levels[c.level].person;
   const signedInFor = (c) => String(s.user?.id) === String(standIn(c).id);
   // A row still to do: no mark yet, or one the automatic run left for a person, while a person is driving (paused).
+  // The automatic run is working: never with the overlay hidden, where nobody could watch it sign in and change pages.
+  const running = () => s.on.all && !!card() && !s.run.paused;
   const open = (id) => { const m = s.run.marks[id]; return !m || (m.status === 'needs' && !!s.run.paused); };
   // Unmarked rows of the current card, once signed in as its stand-in on its page: their boxes flash.
   // The run already took the tester to this card's page but they're elsewhere: the app sent this level away.
@@ -431,7 +433,7 @@ export async function mount(adapter) {
           scrolledTo = `${s.run.i}:${first}`;
         }
       }
-      if (!timer && !busy && card() && !s.run.paused) timer = setTimeout(tick, ROW_MS);
+      if (!timer && !busy && running()) timer = setTimeout(tick, ROW_MS);
     });
   }
 
@@ -509,9 +511,10 @@ export async function mount(adapter) {
   let seen = { i: -1 };
   async function tick() {
     timer = 0;
+    if (busy || !running()) return;
     const run = s.run;
     const c = card();
-    if (busy || !c || run.paused || !signedInFor(c)) return;
+    if (!signedInFor(c)) return;
     const i = run.i;
     const off = c.route && !routeMatches(c.route, s.path);
     if (off && !bounced(c) && routeHref(c.route)) return goNext(); // not on the card's page yet
