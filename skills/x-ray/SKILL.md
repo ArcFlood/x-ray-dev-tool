@@ -5,7 +5,7 @@ description: Set up and use the X-ray dev overlay in a web app with roles or per
 
 # X-ray
 
-X-ray is a dev-only overlay. On the running app it outlines marked elements with their gate, shows checklist status per role, flags interactive elements with no marker, and lists the page's API calls. A person signs in as real seeded people to check each role by hand; results are saved to `xray/results.json` in the repo.
+X-ray is a dev-only overlay. On the running app it outlines marked elements with their gate, shows checklist status per role, flags interactive elements with no marker, and lists the page's API calls. **Start run** signs in as one seeded person per permission level and checks each page itself: an element that shows when it should be hidden is failed, and rows it can't judge (inside a closed menu, redirected, `/x/:id` pages) are left for a person. It checks visibility only and never clicks the app. Results are saved to `xray/results.json` in the repo; automatic ones have a note starting `auto:`.
 
 The runtime source is in this plugin's `runtime/` folder: two levels above this skill's base directory (`<base>/../../runtime`).
 

@@ -28,6 +28,8 @@ EV Pro decides what a page shows from `role` in about 149 places. It also choose
 - **Marked rows stop flashing.** The next unmarked row scrolls into view.
 - **The panel can be dragged** by its header anywhere on the page. Its position is kept in `localStorage` (`xray-pos`).
 
+- **The run checks the rows itself.** See [SPEC-auto-run.md](SPEC-auto-run.md). Paused, the card works as described here.
+
 ## Success Criteria
 
 - With items whose expectations are the same for `lead` and `crew`, `buildLevels` returns one level `['lead', 'crew']`. Changing one item so they differ returns two levels.

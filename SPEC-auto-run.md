@@ -1,6 +1,6 @@
 # Spec Delta: Automatic run
 
-Status: proposed
+Status: implemented
 
 ## Objective
 
