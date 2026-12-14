@@ -40,6 +40,21 @@ export function buildCards({ items, levels, results, stale }) {
 // The automatic run's call on one row. null: it should show but isn't on the page (maybe inside a closed menu), so a person must look.
 export const verdict = ({ expect, found }) => (expect === found ? 'pass' : found ? 'fail' : null);
 
+// A run's counts, from the marks each card was left with. Rows never marked, and cards never reached, count as skipped.
+export function tallyRun({ cards, levels, done }) {
+  const out = { tally: { pass: 0, fail: 0, needs: 0, skip: 0 }, fails: [], needs: [] };
+  cards.forEach((c, card) => {
+    for (const row of c.rows) {
+      const m = done[card]?.[row.id];
+      out.tally[m?.status ?? 'skip']++;
+      const entry = { id: row.id, level: levels[c.level].roles.join(' + '), route: c.route, text: row.text, expect: row.expect, note: m?.note, card };
+      if (m?.status === 'fail') out.fails.push(entry);
+      if (m?.status === 'needs') out.needs.push(entry);
+    }
+  });
+  return out;
+}
+
 export const expectText = (shows, who) =>
   shows ? `Should show for ${who}. Pass if it's there and works.` : `Should be hidden for ${who}. Pass if you can't find it.`;
 
@@ -66,13 +81,15 @@ export const cleanText = (text) => text.replace(/^(?:(?:gate|hide|show):[^.]*\.\
 export const routeHref = (route) => (route && route !== '*' && !route.includes(':') ? route : null);
 
 // A finished run as plain text, to paste into any bug tracker or hand to an app's fileBug.
-export function reportText({ tally, fails, calls }) {
+export function reportText({ tally, fails, needs = [], calls }) {
   const bad = calls.filter((c) => c.status >= 400 || c.status === 'error');
-  const lines = [`X-ray run: ${tally.pass} pass, ${tally.fail} fail, ${tally.skip} skipped`];
+  const lines = [`X-ray run: ${tally.pass} pass, ${tally.fail} fail, ${tally.skip} skipped${needs.length ? `, ${needs.length} needs you` : ''}`];
+  const where = (f) => `- ${f.id}, as ${f.level}${f.route ? ` on ${f.route}` : ''}${f.text ? `: ${f.text}` : '.'}`;
   if (fails.length) {
-    lines.push('', 'Fails:', ...fails.map((f) => `- ${f.id}, as ${f.level}${f.route ? ` on ${f.route}` : ''}${f.text ? `: ${f.text}` : '.'}`
+    lines.push('', 'Fails:', ...fails.map((f) => where(f)
       + `${f.expect === undefined ? '' : ` Expected: ${f.expect ? 'shows' : 'hidden'}.`}${f.note ? ` Note: ${f.note}` : ''}`));
   }
+  if (needs.length) lines.push('', 'Needs you (not found, redirected, or a page that needs an id):', ...needs.map(where));
   if (bad.length) lines.push('', 'Failed API calls on the last page:', ...bad.map((c) => `- ${c.method ? `${c.method} ` : ''}${c.path} ${c.status}`));
   return lines.join('\n');
 }

@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { buildLevels, buildCards, expectText, routeHref, plainRule, cleanText, reportText, verdict } from '../runtime/run.js';
+import { buildLevels, buildCards, expectText, routeHref, plainRule, cleanText, reportText, verdict, tallyRun } from '../runtime/run.js';
 
 const items = [
   { id: 'home.a', route: '/', gate: 'perm:x', show: [], hide: [], text: 'A' },
@@ -89,4 +89,18 @@ test('automatic verdict: pass when the page matches, fail on a leak, null when a
   assert.equal(verdict({ expect: false, found: false }), 'pass');
   assert.equal(verdict({ expect: false, found: true }), 'fail');
   assert.equal(verdict({ expect: true, found: false }), null); // may be inside a closed menu
+});
+
+test('run counts come from the marks each card was left with; unmarked rows and unvisited cards are skipped', () => {
+  const cards = buildCards({ items, levels, results: {}, stale: [] });
+  // card 0: manager on /; card 1: manager on /calendar
+  const out = tallyRun({ cards, levels, done: { 0: { 'home.a': { status: 'fail', note: 'gone' }, 'home.c': { status: 'pass' } }, 1: { 'cal.b': { status: 'needs' } } } });
+  assert.deepEqual(out.tally, { pass: 1, fail: 1, needs: 1, skip: cards.flatMap((c) => c.rows).length - 3 });
+  assert.deepEqual(out.fails, [{ id: 'home.a', level: 'manager', route: '/', text: 'A', expect: true, note: 'gone', card: 0 }]);
+  assert.deepEqual(out.needs.map((n) => [n.id, n.level, n.route, n.card]), [['cal.b', 'manager', '/calendar', 1]]);
+});
+
+test('run report lists the rows that need a person', () => {
+  const text = reportText({ tally: { pass: 1, fail: 0, needs: 1, skip: 0 }, fails: [], needs: [{ id: 'nav.more', level: 'crew', route: '*', text: 'More menu.' }], calls: [] });
+  assert.equal(text, ['X-ray run: 1 pass, 0 fail, 0 skipped, 1 needs you', '', 'Needs you (not found, redirected, or a page that needs an id):', '- nav.more, as crew on *: More menu.'].join('\n'));
 });

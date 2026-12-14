@@ -2,7 +2,7 @@
 import { expectVisible, rolesFor } from './gate.js';
 import { routeMatches } from './checklist.js';
 import { ACTIONS, comboOf, keyLabel, bindings, actionFor } from './keys.js';
-import { buildLevels, buildCards, expectText, routeHref, cleanText, reportText } from './run.js';
+import { buildLevels, buildCards, expectText, routeHref, cleanText, reportText, verdict, tallyRun } from './run.js';
 
 const LAYERS = ['perms', 'checklist', 'unmarked']; // outlines on the page; network is a page of the panel
 const INTERACTIVE = 'button, a[href], input:not([type=hidden]), select, textarea, [role=button]';
@@ -14,13 +14,16 @@ export const markerOf = (el, count = (wrap) => wrap.querySelectorAll(INTERACTIVE
   return wrap && count(wrap) === 1 ? wrap : null;
 };
 // 12-bit pixel palette: every color is #rgb (4 bits a channel), hard edges, no blur.
-const COLOR = { pass: '#0f8', fail: '#f24', unchecked: '#99b', stale: '#fb0', unmarked: '#c6f' };
+const COLOR = { pass: '#0f8', fail: '#f24', unchecked: '#99b', stale: '#fb0', needs: '#fb0', unmarked: '#c6f' };
 const RAINBOW = ['#f22', '#f80', '#fe0', '#8f0', '#0f8', '#0ef', '#08f', '#c4f'];
 const R = RAINBOW.map((c, i) => `${c} 0 ${((i + 1) * 100) / RAINBOW.length}%`).join(', '); // hard-stop stripes
 const STORE = 'xray-layers';
 const RUN_STORE = 'xray-run';
 const SCAN_MS = 800;
 const OPEN_ROWS = 1;
+const ROW_MS = 700; // the automatic run shows each row this long, so a person can follow it
+const SETTLE_MS = 500; // a card is judged once the page has been still this long...
+const SETTLE_MAX = 5000; // ...or after this long at most
 
 const STYLE = `
 :host { all: initial; }
@@ -133,8 +136,9 @@ export async function mount(adapter) {
     stale: [],
     calls: [],
     path: location.pathname,
-    // { picking, roles, levels, cards, i, marks, tally, fails } while a check run is on; a run saved by an older version is dropped.
-    run: [JSON.parse(localStorage.getItem(RUN_STORE) ?? 'null')].find((r) => r?.cards) ?? null,
+    // { picking, roles, levels, cards, i, marks, done, paused } while a check run is on; a run saved by an older version is dropped.
+    // marks: this card's rows, { status: pass | fail | needs, note }. done: the marks each card was left with, by card index.
+    run: [JSON.parse(localStorage.getItem(RUN_STORE) ?? 'null')].find((r) => r?.cards && r.done) ?? null,
     problem: '',
   };
   const shown = (layer) => s.on.all && s.on[layer];
@@ -157,13 +161,15 @@ export async function mount(adapter) {
   const card = () => (s.run && !s.run.picking ? s.run.cards[s.run.i] : null);
   const standIn = (c) => s.run.levels[c.level].person;
   const signedInFor = (c) => String(s.user?.id) === String(standIn(c).id);
+  // A row still to do: no mark yet, or one the automatic run left for a person, while a person is driving (paused).
+  const open = (id) => { const m = s.run.marks[id]; return !m || (m.status === 'needs' && !!s.run.paused); };
   // Unmarked rows of the current card, once signed in as its stand-in on its page: their boxes flash.
   // The run already took the tester to this card's page but they're elsewhere: the app sent this level away.
   const bounced = (c) => c.route && !routeMatches(c.route, s.path) && s.run.moved === s.run.i;
   const focusIds = () => {
     const c = card();
     if (!c || !signedInFor(c) || (c.route && !routeMatches(c.route, s.path) && !bounced(c))) return new Set();
-    return new Set(c.rows.filter((x) => !s.run.marks[x.id]).slice(0, OPEN_ROWS).map((x) => x.id)); // only the rows on show flash
+    return new Set(c.rows.filter((x) => open(x.id)).slice(0, OPEN_ROWS).map((x) => x.id)); // only the rows on show flash
   };
 
   // Network layer: every fetch this page makes, cleared when the route changes.
@@ -274,7 +280,7 @@ export async function mount(adapter) {
 
   const esc = (t) => String(t).replace(/[&<>"]/g, (c) => `&#${c.charCodeAt(0)};`);
 
-  // Check run card: one permission level on one page, every unfinished row at once. Sign-in and page changes wait for a click or Alt+[ / Alt+].
+  // Check run card: one permission level on one page. The run judges the rows itself (tick, below); paused, a person marks them.
   function runHtml(present) {
     const run = s.run;
     if (run.picking) {
@@ -286,16 +292,18 @@ export async function mount(adapter) {
     }
     const c = card();
     if (!c) {
-      const { pass, fail, skip } = run.tally;
-      return `<div><h2>Run · done</h2><p>${pass} pass · <span class="flag">${fail} fail</span> · ${skip} skipped</p>
-        ${run.fails.length ? `<ul>${run.fails.map((f) => `<li><code>${esc(f.id)}</code> as ${esc(f.level)}${f.note ? ` <span class="muted">· ${esc(f.note)}</span>` : ''}</li>`).join('')}</ul>` : ''}
+      const { tally, fails, needs } = tallyRun(run);
+      return `<div><h2>Run · done</h2><p>${tally.pass} pass · <span class="flag">${tally.fail} fail</span> · ${tally.needs} needs you · ${tally.skip} skipped</p>
+        ${fails.length ? `<ul>${fails.map((f) => `<li><code>${esc(f.id)}</code> as ${esc(f.level)}${f.note ? ` <span class="muted">· ${esc(f.note)}</span>` : ''}</li>`).join('')}</ul>` : ''}
+        ${needs.length ? `<p class="muted">Needs you: X-ray couldn't judge these. Not found (maybe inside a menu), redirected, or a page that needs an id.</p><ul>${needs.map((n) => `<li><button data-act="run-open" data-card="${n.card}" aria-label="Open ${esc(n.id)} as ${esc(n.level)}">Open</button> <code>${esc(n.id)}</code> as ${esc(n.level)}${n.route ? ` · <code>${esc(n.route)}</code>` : ''}</li>`).join('')}</ul>` : ''}
         <p><button data-act="run-copy">Copy as text</button>${adapter.fileBug ? ` <button data-act="run-file">File bug${run.tester ? ` as ${esc(run.tester.name)}` : ''}</button>` : ''}
         <button data-act="run-stop">Close</button></p>${run.sent ? `<p class="muted">${esc(run.sent)}</p>` : ''}
         ${run.sentText ? `<textarea readonly rows="6" cols="34" aria-label="Run report">${esc(run.sentText)}</textarea>` : ''}</div>`;
     }
     const lvl = run.levels[c.level];
     const head = `<h2>Run · card ${run.i + 1} of ${run.cards.length}</h2>
-      <div class="muted">level ${c.level + 1} of ${run.levels.length}: <b>${esc(lvl.roles.join(' + '))}</b> as ${esc(lvl.person.name)} · <code>${esc(c.route ?? '*')}</code></div>`;
+      <div class="muted">level ${c.level + 1} of ${run.levels.length}: <b>${esc(lvl.roles.join(' + '))}</b> as ${esc(lvl.person.name)} · <code>${esc(c.route ?? '*')}</code></div>
+      <div class="muted" role="status">${run.paused ? 'Paused. Mark the rows yourself, or resume.' : 'Checking by itself…'}</div>`;
     let body;
     if (!signedInFor(c)) body = `<p><button data-act="run-signin">Sign in as ${esc(lvl.person.name)}</button></p>`;
     else if (c.route && !routeMatches(c.route, s.path) && !bounced(c)) {
@@ -305,7 +313,7 @@ export async function mount(adapter) {
       body = `${bounced(c) ? `<p class="muted">Redirected to <code>${esc(s.path)}</code></p>` : ''}${listHtml(c.rows.map((row) => {
         const m = run.marks[row.id]?.status;
         const lost = row.expect && !present.has(row.id) && !bounced(c);
-        return fold(`r:${run.i}:${row.id}`, !!m, `<span class="run-row">${esc(cleanText(row.text))}</span>${m ? ` <span style="color:${COLOR[m]}">${m}</span>` : ''}`, `
+        return fold(`r:${run.i}:${row.id}`, !open(row.id), `<span class="run-row">${esc(cleanText(row.text))}</span>${m ? ` <span style="color:${COLOR[m]}">${m === 'needs' ? 'needs you' : m}</span>` : ''}`, `
           <div><span class="badge" style="background:${row.expect ? COLOR.pass : COLOR.unchecked}">${row.expect ? 'SHOWS' : 'HIDDEN'}</span>${esc(expectText(row.expect, lvl.roles.join(' + ')))}</div>
           ${lost ? '<div class="muted">Not found on page</div>' : ''}
           <div class="muted">${row.rule ? `${esc(row.rule)} · ` : ''}<code>${esc(row.id)}</code></div>
@@ -313,7 +321,7 @@ export async function mount(adapter) {
             <input data-note="${esc(row.id)}" aria-label="Note for ${esc(row.id)}" placeholder="note" size="14" value="${esc(run.marks[row.id]?.note ?? '')}"></div>`);
       }), `r:${run.i}`)}`;
     }
-    return `<div>${head}${body}<p><button data-act="run-next">Next ›</button> <button data-act="run-level" title="${hint('level-next')}">Next level ›</button>
+    return `<div>${head}${body}<p><button data-act="run-pause" title="${hint('run-pause')}">${run.paused ? 'Resume' : 'Pause'}</button> <button data-act="run-next">Next ›</button> <button data-act="run-level" title="${hint('level-next')}">Next level ›</button>
       <button data-act="run-stop">Stop run</button></p></div>`;
   }
 
@@ -423,11 +431,11 @@ export async function mount(adapter) {
           scrolledTo = `${s.run.i}:${first}`;
         }
       }
+      if (!timer && !busy && card() && !s.run.paused) timer = setTimeout(tick, ROW_MS);
     });
   }
 
-  async function mark(id, status) {
-    const note = panel.querySelector(`input[data-note="${CSS.escape(id)}"]`)?.value ?? '';
+  async function mark(id, status, note = panel.querySelector(`input[data-note="${CSS.escape(id)}"]`)?.value ?? '') {
     const res = await realFetch('/__xray/results', {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
@@ -485,21 +493,63 @@ export async function mount(adapter) {
     schedule();
   }
 
-  // Leave cards i..to-1: rows marked pass/fail are tallied, the rest count as skipped.
+  // Leave the current card with the marks it has; rows without one count as skipped (see tallyRun).
+  // A card opened from the summary goes back to the summary.
   function leave(to) {
     const run = s.run;
-    for (let k = run.i; k < Math.min(to, run.cards.length); k++) {
-      const c = run.cards[k];
-      for (const row of c.rows) {
-        const m = k === run.i ? run.marks[row.id] : null;
-        if (!m) run.tally.skip++;
-        else {
-          run.tally[m.status]++;
-          if (m.status === 'fail') run.fails.push({ id: row.id, level: run.levels[c.level].roles.join(' + '), route: c.route, text: cleanText(row.text), expect: row.expect, note: m.note });
+    run.done[run.i] = run.marks;
+    Object.assign(run, { i: run.back ? run.cards.length : to, marks: {}, moved: null, back: false });
+  }
+
+  // The automatic run. Every ROW_MS it judges the top unmarked row of the current card (the one flashing) and saves the
+  // verdict. A row it can't judge is marked 'needs' for a person, and it moves on.
+  let timer = 0;
+  let busy = false;
+  let lastChange = performance.now(); // the app's last DOM change
+  let seen = { i: -1 };
+  async function tick() {
+    timer = 0;
+    const run = s.run;
+    const c = card();
+    if (busy || !c || run.paused || !signedInFor(c)) return;
+    const i = run.i;
+    const off = c.route && !routeMatches(c.route, s.path);
+    if (off && !bounced(c) && routeHref(c.route)) return goNext(); // not on the card's page yet
+    const now = performance.now();
+    if (seen.i !== i) seen = { i, at: now, still: false };
+    if (!seen.still) {
+      // Late-loading buttons must not be judged missing, nor a late leak judged hidden.
+      const still = now - lastChange >= SETTLE_MS && !s.calls.some((x) => x.status === '…');
+      if (!still && now - seen.at < SETTLE_MAX) return void (timer = setTimeout(tick, 100));
+      seen.still = true;
+    }
+    const todo = c.rows.filter((row) => !run.marks[row.id]);
+    if (off) for (const row of todo) run.marks[row.id] = { status: 'needs' }; // redirected away, or a /x/:id page nobody opened
+    else if (todo.length) {
+      const row = todo[0];
+      const found = [...document.querySelectorAll(`[data-xray-id="${CSS.escape(row.id)}"]`)].some((el) => el.getClientRects().length);
+      const v = verdict({ expect: row.expect, found });
+      const note = v === 'fail' ? `auto: shows for ${run.levels[c.level].roles.join(' + ')}, should be hidden` : `auto: ${found ? 'on the page' : 'not on the page'}`;
+      if (v) {
+        busy = true;
+        await mark(row.id, v, note).catch((e) => (s.problem = `Could not save: ${e.message}`));
+        busy = false;
+        if (s.run !== run || run.i !== i) return; // stopped or moved on meanwhile
+        if (s.problem) {
+          run.paused = true; // not saved: stop here and say so
+          saveRun();
+          return schedule();
         }
       }
+      run.marks[row.id] ??= v ? { status: v, note } : { status: 'needs' }; // a person's mark wins
     }
-    Object.assign(run, { i: to, marks: {}, moved: null });
+    if (c.rows.every((row) => run.marks[row.id])) {
+      leave(i + 1);
+      saveRun();
+      return goNext();
+    }
+    saveRun();
+    schedule();
   }
 
   // Alt+] / Alt+[: the first card of the next or previous level, signed in as its stand-in on this same page.
@@ -510,7 +560,7 @@ export async function mount(adapter) {
     if (target < 0) return;
     const to = run.cards.findIndex((c) => c.level >= target);
     if (dir < 0 && to === -1) return;
-    if (dir < 0) Object.assign(run, { i: to, marks: {}, moved: null }); // going back leaves tallies alone
+    if (dir < 0) Object.assign(run, { i: to, marks: run.done[to] ?? {}, moved: null, paused: true }); // going back is a person's move
     else leave(to === -1 ? run.cards.length : to);
     saveRun();
     goNext();
@@ -543,10 +593,10 @@ export async function mount(adapter) {
   async function runAct(act, t) {
     const run = s.run;
     const c = card();
-    if (act === 'run-start') s.run = { picking: true, roles: (adapter.roles ?? []).filter((role) => s.people.some((p) => p.role === role)), tester: s.user && { id: s.user.id, name: s.user.name }, levels: [], cards: [], i: 0, marks: {}, tally: { pass: 0, fail: 0, skip: 0 }, fails: [] };
+    if (act === 'run-start') s.run = { picking: true, roles: (adapter.roles ?? []).filter((role) => s.people.some((p) => p.role === role)), tester: s.user && { id: s.user.id, name: s.user.name }, levels: [], cards: [], i: 0, marks: {}, done: {}, paused: false };
     if (act === 'run-stop') s.run = null;
     if (act === 'run-copy' || act === 'run-file') {
-      const text = reportText({ tally: run.tally, fails: run.fails, calls: s.calls });
+      const text = reportText({ ...tallyRun(run), calls: s.calls });
       try {
         if (act === 'run-copy') {
           await navigator.clipboard.writeText(text);
@@ -582,6 +632,18 @@ export async function mount(adapter) {
       return goNext();
     }
     if (act === 'run-level') return jumpLevel(1);
+    if (act === 'run-pause') {
+      run.paused = !run.paused;
+      saveRun();
+      return schedule();
+    }
+    if (act === 'run-open') {
+      // A needs-you row from the summary: back to its card, as its stand-in, with a person driving.
+      const k = Number(t.dataset.card);
+      Object.assign(run, { i: k, marks: run.done[k] ?? {}, moved: null, paused: true, back: true, sent: null, sentText: null });
+      saveRun();
+      return goNext();
+    }
     if (act === 'run-next') {
       leave(run.i + 1);
       saveRun();
@@ -592,7 +654,7 @@ export async function mount(adapter) {
       await mark(t.dataset.id, t.dataset.status);
       if (s.problem) return schedule(); // not saved: stay here
       run.marks[t.dataset.id] = { status: t.dataset.status, note };
-      if (c.rows.every((row) => run.marks[row.id])) {
+      if (c.rows.every((row) => !open(row.id))) {
         leave(run.i + 1); // card done: on to the next one
         saveRun();
         return goNext();
@@ -712,6 +774,8 @@ export async function mount(adapter) {
       if (c && (id === 'run-next' || (id === 'run-signin' ? !signedInFor(c) : routeHref(c.route)))) runAct(id);
     } else if (id === 'run-copy' || id === 'run-file') {
       if (run && !run.picking && !c && (id === 'run-copy' || adapter.fileBug)) runAct(id);
+    } else if (id === 'run-pause') {
+      if (c) runAct(id);
     } else if (id === 'run-stop') {
       if (run) runAct(id);
     } else if (id === 'checked') {
@@ -752,7 +816,10 @@ export async function mount(adapter) {
     e.preventDefault();
     runKey(id);
   });
-  new MutationObserver(schedule).observe(document.body, { subtree: true, childList: true, attributes: true, characterData: true });
+  new MutationObserver((muts) => {
+    if (muts.some((m) => m.target !== host)) lastChange = performance.now(); // the overlay's own changes don't count
+    schedule();
+  }).observe(document.body, { subtree: true, childList: true, attributes: true, characterData: true });
   addEventListener('scroll', schedule, true);
   addEventListener('resize', schedule);
 
