@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { buildLevels, buildCards, expectText, routeHref, plainRule, cleanText, reportText } from '../runtime/run.js';
+import { buildLevels, buildCards, expectText, routeHref, plainRule, cleanText, reportText, verdict } from '../runtime/run.js';
 
 const items = [
   { id: 'home.a', route: '/', gate: 'perm:x', show: [], hide: [], text: 'A' },
@@ -82,4 +82,11 @@ test('run report as plain text: tally, each fail with what was expected, failed 
     '- /api/z error',
   ].join('\n'));
   assert.equal(reportText({ tally: { pass: 1, fail: 0, skip: 0 }, fails: [], calls: [] }), 'X-ray run: 1 pass, 0 fail, 0 skipped');
+});
+
+test('automatic verdict: pass when the page matches, fail on a leak, null when a person must look', () => {
+  assert.equal(verdict({ expect: true, found: true }), 'pass');
+  assert.equal(verdict({ expect: false, found: false }), 'pass');
+  assert.equal(verdict({ expect: false, found: true }), 'fail');
+  assert.equal(verdict({ expect: true, found: false }), null); // may be inside a closed menu
 });

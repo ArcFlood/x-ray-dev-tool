@@ -37,6 +37,9 @@ export function buildCards({ items, levels, results, stale }) {
   return cards;
 }
 
+// The automatic run's call on one row. null: it should show but isn't on the page (maybe inside a closed menu), so a person must look.
+export const verdict = ({ expect, found }) => (expect === found ? 'pass' : found ? 'fail' : null);
+
 export const expectText = (shows, who) =>
   shows ? `Should show for ${who}. Pass if it's there and works.` : `Should be hidden for ${who}. Pass if you can't find it.`;
 
