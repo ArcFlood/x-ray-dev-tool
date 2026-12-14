@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { buildLevels, buildCards, expectText, routeHref, plainRule, cleanText, reportText } from '../runtime/run.js';
+import { buildLevels, buildCards, expectText, routeHref, plainRule, cleanText, reportText, verdict, tallyRun, runStep, validRun } from '../runtime/run.js';
 
 const items = [
   { id: 'home.a', route: '/', gate: 'perm:x', show: [], hide: [], text: 'A' },
@@ -53,6 +53,9 @@ test('expectation text and Go to links', () => {
   assert.equal(routeHref('/requests/:id'), null);
   assert.equal(routeHref('*'), null);
   assert.equal(routeHref(null), null);
+  assert.equal(routeHref('//evil.example'), null); // would leave the site
+  assert.equal(routeHref('/\\evil.example'), null);
+  assert.equal(routeHref('calendar'), null);
 });
 
 test('rules and descriptions read as plain English', () => {
@@ -82,4 +85,64 @@ test('run report as plain text: tally, each fail with what was expected, failed 
     '- /api/z error',
   ].join('\n'));
   assert.equal(reportText({ tally: { pass: 1, fail: 0, skip: 0 }, fails: [], calls: [] }), 'X-ray run: 1 pass, 0 fail, 0 skipped');
+});
+
+test('automatic verdict: pass when the page matches, fail on a leak, null when a person must look', () => {
+  assert.equal(verdict({ expect: true, found: true }), 'pass');
+  assert.equal(verdict({ expect: false, found: false }), 'pass');
+  assert.equal(verdict({ expect: false, found: true }), 'fail');
+  assert.equal(verdict({ expect: true, found: false }), null); // may be inside a closed menu
+  assert.equal(verdict({ expect: undefined, found: false }), null); // no known expectation never passes
+});
+
+test('run counts come from the marks each card was left with; unmarked rows and unvisited cards are skipped', () => {
+  const cards = buildCards({ items, levels, results: {}, stale: [] });
+  // card 0: manager on /; card 1: manager on /calendar
+  const out = tallyRun({ cards, levels, done: { 0: { 'home.a': { status: 'fail', note: 'gone' }, 'home.c': { status: 'pass' } }, 1: { 'cal.b': { status: 'needs' } } } });
+  assert.deepEqual(out.tally, { pass: 1, fail: 1, needs: 1, skip: 6 });
+  assert.deepEqual(out.fails, [{ id: 'home.a', level: 'manager', route: '/', text: 'A', expect: true, note: 'gone', card: 0 }]);
+  assert.deepEqual(out.needs.map((n) => [n.id, n.level, n.route, n.card]), [['cal.b', 'manager', '/calendar', 1]]);
+});
+
+test('run report lists the rows that need a person', () => {
+  const text = reportText({ tally: { pass: 1, fail: 0, needs: 1, skip: 0 }, fails: [], needs: [{ id: 'nav.more', level: 'crew', route: '*', text: 'More menu.' }], calls: [] });
+  assert.equal(text, ['X-ray run: 1 pass, 0 fail, 0 skipped, 1 needs you', '', 'Needs you (not found, redirected, or a page that needs an id):', '- nav.more, as crew on *: More menu.'].join('\n'));
+});
+
+test('run counts: a status the run does not know counts as skipped', () => {
+  const cards = buildCards({ items, levels, results: {}, stale: [] });
+  const { tally } = tallyRun({ cards, levels, done: { 0: { 'home.a': { status: 'unchecked' } } } });
+  assert.deepEqual(tally, { pass: 0, fail: 0, needs: 0, skip: 9 });
+});
+
+const rows = [{ id: 'a' }, { id: 'b' }, { id: 'c' }];
+
+test('run step: judges the first row without a mark, never one a person or the run already marked', () => {
+  assert.deepEqual(runStep({ rows, marks: {} }), { judge: rows[0] });
+  assert.deepEqual(runStep({ rows, marks: { a: { status: 'fail' }, b: { status: 'needs' } } }), { judge: rows[2] });
+});
+
+test('run step: a card with every row marked, or no rows, is left', () => {
+  assert.deepEqual(runStep({ rows, marks: { a: { status: 'pass' }, b: { status: 'needs' }, c: { status: 'fail' } } }), { leave: true });
+  assert.deepEqual(runStep({ rows: [], marks: {} }), { leave: true });
+});
+
+test('run step: off the card\'s page it goes there once; redirected or a /x/:id page, the unmarked rows need a person', () => {
+  assert.deepEqual(runStep({ rows, marks: {}, off: true, href: '/admin', bounced: false }), { go: true });
+  assert.deepEqual(runStep({ rows, marks: { a: { status: 'pass' } }, off: true, href: '/admin', bounced: true }), { needs: ['b', 'c'] }); // no second trip
+  assert.deepEqual(runStep({ rows, marks: {}, off: true, href: null, bounced: false }), { needs: ['a', 'b', 'c'] });
+});
+
+test('a stored run is resumed only if it fits this checklist', () => {
+  const run = { i: 0, levels: [{}], cards: [{ level: 0, rows: [{ id: 'home.a' }] }], marks: {}, done: {} };
+  const ids = new Set(['home.a']);
+  assert.equal(validRun(run, ids), true);
+  assert.equal(validRun({ ...run, picking: true, cards: [] }, ids), true);
+  assert.equal(validRun(run, new Set(['other.x'])), false); // another project's run on the same localhost port
+  assert.equal(validRun({ ...run, i: '<b>' }, ids), false);
+  assert.equal(validRun({ ...run, cards: [{ level: 3, rows: [] }] }, ids), false);
+  assert.equal(validRun({ ...run, done: undefined }, ids), false); // saved by an older version
+  assert.equal(validRun(null, ids), false);
+  assert.equal(validRun({ ...run, cards: [{ level: 0 }] }, ids), false); // no rows: must not throw
+  assert.equal(validRun({ ...run, marks: undefined }, ids), false);
 });

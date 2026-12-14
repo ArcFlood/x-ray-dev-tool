@@ -12,6 +12,7 @@ export const ACTIONS = [
   ['run-start', 'Start a run with every role', 'Alt+KeyR'],
   ['pass', 'Pass the top row', 'Alt+KeyE'],
   ['fail', 'Fail the top row', 'Alt+KeyF'],
+  ['run-pause', 'Pause or resume the run', 'Alt+KeyP'],
   ['run-next', 'Next card', ''],
   ['level-prev', 'Previous level', 'Alt+BracketLeft'],
   ['level-next', 'Next level', 'Alt+BracketRight'],

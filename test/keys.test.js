@@ -24,6 +24,7 @@ test('saved choices override defaults; an empty one clears it; new actions start
   assert.equal(b.pass, '');
   assert.equal(b.fail, 'Alt+KeyF');
   assert.equal(b['run-copy'], '');
+  assert.equal(b['run-pause'], 'Alt+KeyP');
   assert.equal(actionFor(b, 'Alt+KeyZ'), 'all');
   assert.equal(actionFor(b, 'Alt+KeyX'), null);
   assert.equal(actionFor(b, ''), null);

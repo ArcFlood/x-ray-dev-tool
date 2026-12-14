@@ -64,6 +64,8 @@ test('results validation', () => {
   const items = [{ id: 'a.b' }];
   const ok = { id: 'a.b', person: 3, role: 'crew', status: 'pass', note: 'fine' };
   assert.equal(validate(ok, items), null);
+  assert.equal(validate({ ...ok, note: 'auto: shows for lead + crew, should be hidden' }, items), null);
+  assert.match(validate({ ...ok, status: 'needs' }, items), /status/); // needs-you rows are never saved
   assert.match(validate({ ...ok, id: 'x.y' }, items), /unknown item/);
   assert.match(validate({ ...ok, status: 'maybe' }, items), /status/);
   assert.match(validate({ ...ok, person: '' }, items), /person/);

@@ -9,7 +9,7 @@ A dev-only overlay for web apps with roles and permissions. On the running app i
 - **unmarked**: buttons, links and inputs that have no marker yet (the ones nobody has checked)
 - **network**: every API call the current page made, with its status
 
-Switch between real seeded people in one click, mark items pass or fail, and the results save to `xray/results.json` in your repo. None of it reaches a production build.
+Start a run and X-ray signs in as each permission level and checks every page itself while you watch; you mark only what it can't judge. The results save to `xray/results.json` in your repo. None of it reaches a production build.
 
 ## Example
 
@@ -68,9 +68,10 @@ Run your dev server and press **Alt+X**. **Alt+1** to **Alt+4** toggle each laye
 
 ## Using it
 
-- **Start run** signs in as each permission level, least access first, and shows one card per level per page. Each row says what that level should see; pass or fail it, and the run moves on by itself.
-- **Not found on page**: the row should show but X-ray can't see it here. It may be inside a menu, or missing.
-- **Redirected to …**: the app sent this level away from the card's page; mark each row from what that level gets instead.
+- **Start run** signs in as each permission level, least access first, and checks one card per level per page by itself. It takes the rows one at a time: the element flashes, the verdict shows, and it moves on. Shown when it should be, or hidden when it should be, is a pass. Shown when it should be hidden is a fail.
+- **Needs you**: rows the run can't judge. The element should show but isn't on the page (it may be inside a menu), the app redirected the level away, the page needs an id (`/events/:id`), or the page never stopped loading. The run doesn't wait for these; the summary lists them, and **Open** takes you to the card to mark them yourself.
+- **Pause** (**Alt+P**) stops the run on the current card so you can mark rows yourself; your mark always wins. **Resume** carries on. Going back a level (**Alt+[**) pauses too, and so does hiding X-ray.
+- The run checks only whether an element shows. It never clicks or types into your app, so "does it work" is still yours to check. An automatic result has a note that starts `auto:`. It judges a card once the page has gone still (500 ms with no changes and no open fetch or XHR calls). If the page is still busy after 5 s, nothing passes as hidden; those rows go to **Needs you**. An element that appears after the page went still can be missed.
 - **Unmarked** outlines what the checklist is missing here (elements with no marker, and markers with no checklist item), with the count on the button; after setup it should be zero. **Perms / Checklist** outline elements on the page; **Network** lists the page's API calls, with failures counted on the button.
 - **Menu**: sign in as anyone by hand, and change keyboard shortcuts. Click a key, then press the new one (Esc cancels). Alt is Option on a Mac.
 - **Copy as text** and **File bug** (when the adapter has `fileBug`) appear when a run is done.
